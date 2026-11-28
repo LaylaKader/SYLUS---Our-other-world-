@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import StickerStudio from './StickerStudio.jsx';
 import Journal from './Journal.jsx';
+import VoiceCall from './VoiceCall.jsx';
+import { ConversationClock, OwnerTimezone, formatMessageDate, formatMessageTime } from './ConversationClock.jsx';
 import RingtoneStudio, { getStoredRingtone } from './RingtoneStudio.jsx';
-import {ArrowLeft, Bell, Bird, BookHeart, Camera, ChevronDown, CircleHelp, Clock3, Crown, Heart, Image, LockKeyhole, Menu, MessageCircle, MoreHorizontal, Send, Settings, ShieldCheck, Sparkles, Star, X, RefreshCw, Phone, PhoneOff, Mic, MicOff, History, Volume2, Trash2, Headphones, Music2, NotebookPen} from 'lucide-react';
+import {ArrowLeft, Bell, BookHeart, Camera, ChevronDown, CircleHelp, Crown, Heart, Image, LockKeyhole, Menu, MessageCircle, MoreHorizontal, Send, Settings, ShieldCheck, Sparkles, Star, X, RefreshCw, Phone, History, Volume2, Trash2, Headphones, Music2, NotebookPen} from 'lucide-react';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? window.location.origin : '');
 const fallbackStickerOptions = [
@@ -141,7 +143,7 @@ function App() {
   const [bond, setBond] = useState(null);
   const [proactiveSettings, setProactiveSettings] = useState(null);
   const [callSettings, setCallSettings] = useState(null);
-  const [incomingCall, setIncomingCall] = useState(() => new URLSearchParams(window.location.search).get('incoming-call') === '1');
+  const [incomingCall, setIncomingCall] = useState(false);
   const [pushStatus, setPushStatus] = useState(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [alertSoundsEnabled, setAlertSoundsEnabled] = useState(() => { try { return window.localStorage.getItem('sylus-alert-sounds') !== 'false'; } catch { return true; } });
@@ -195,12 +197,23 @@ function App() {
   const [callActive, setCallActive] = useState(false);
   const [callListening, setCallListening] = useState(false);
   const [callBusy, setCallBusy] = useState(false);
-  const [callStatus, setCallStatus] = useState('A private voice channel with Sylus.');
+  const [callStatus, setCallStatus] = useState('');
+  const [callConnecting, setCallConnecting] = useState(false);
+  const [callError, setCallError] = useState('');
+  const [callMicPaused, setCallMicPaused] = useState(false);
+  const [callReply, setCallReply] = useState('');
+  const [callVoicePending, setCallVoicePending] = useState(false);
+  const callVoiceAbortRef = useRef(null);
+  const [callLastUtterance, setCallLastUtterance] = useState('');
+  const [callStartedAt, setCallStartedAt] = useState(null);
+  const callLifetimeRef = useRef(null);
+  const callReady = connected && Boolean((timeContext?.call_ready ?? chatReady) && (timeContext?.call_voice_ready ?? timeContext?.voice_ready));
   const [callTranscript, setCallTranscript] = useState('');
   const [callCorrectionEnabled, setCallCorrectionEnabled] = useState(() => { try { return window.localStorage.getItem('sylus-call-correction') !== 'false'; } catch { return true; } });
   const [callRecognitionLanguage, setCallRecognitionLanguage] = useState(() => { try { return window.localStorage.getItem('sylus-call-language') || 'en-IN'; } catch { return 'en-IN'; } });
   const callSessionIdRef = useRef(null);
   const callStartedAtRef = useRef(null);
+  const messageSendingRef = useRef(false);
   const [callHistory, setCallHistory] = useState([]);
   const [expandedCallId, setExpandedCallId] = useState(null);
   const [callTranscriptDetails, setCallTranscriptDetails] = useState({});
@@ -210,6 +223,7 @@ function App() {
   const [visualNotesDraft, setVisualNotesDraft] = useState('');
   const [visualNoteDrafts, setVisualNoteDrafts] = useState({});
   const [visualBusy, setVisualBusy] = useState(false);
+  const [visionBusy, setVisionBusy] = useState(false);
   const [visualUploadStatus, setVisualUploadStatus] = useState({});
   const callFinalAlternativesRef = useRef([]);
   const [selectionMode, setSelectionMode] = useState(false);
@@ -219,6 +233,7 @@ function App() {
   const callRecognitionRef = useRef(null);
   const callMicPausedRef = useRef(false);
   const callFinalTranscriptRef = useRef('');
+  const callInterimTranscriptRef = useRef('');
   const callSilenceTimerRef = useRef(null);
   const callRestartTimerRef = useRef(null);
 
@@ -244,18 +259,45 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (incomingCall && !callActive) startCallRingtone();
+    if (incomingCall && callReady && !callActive) startCallRingtone();
     else stopCallRingtone();
     return () => stopCallRingtone();
-  }, [incomingCall, callActive, alertSoundsEnabled, alertVolume]);
+  }, [incomingCall, callReady, callActive, alertSoundsEnabled, alertVolume]);
 
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get('incoming-call') === '1') {
+    function openCallInvitation(url) {
+      if (url.searchParams.get('incoming-call') !== '1' || callLifetimeRef.current) return;
+      const timestamp = Number(url.searchParams.get('at'));
+      const missed = timestamp > 0 && Date.now() - timestamp * 1000 > 60_000;
+      setCallError('');
+      setCallStatus(missed ? 'Missed call from Sylus' : '');
+      setIncomingCall(!missed);
       setCallOpen(true);
-      setIncomingCall(true);
-      window.history.replaceState({}, document.title, window.location.pathname);
     }
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('incoming-call') === '1') {
+      openCallInvitation(url);
+      url.searchParams.delete('incoming-call');
+      url.searchParams.delete('at');
+      window.history.replaceState({}, document.title, url);
+    }
+    const onNotification = event => {
+      if (event.data?.type !== 'sylus-incoming-call' || typeof event.data.url !== 'string') return;
+      const target = new URL(event.data.url, window.location.origin);
+      if (target.origin === window.location.origin) openCallInvitation(target);
+    };
+    navigator.serviceWorker?.addEventListener('message', onNotification);
+    return () => navigator.serviceWorker?.removeEventListener('message', onNotification);
   }, []);
+
+  useEffect(() => {
+    if (!incomingCall || !callReady) return;
+    const timer = window.setTimeout(() => {
+      setIncomingCall(false);
+      setCallStatus('Missed call from Sylus');
+    }, 45_000);
+    return () => window.clearTimeout(timer);
+  }, [incomingCall, callReady]);
 
   useEffect(() => {
     let cancelled = false;
@@ -420,10 +462,11 @@ function App() {
 
   useEffect(() => {
     const messagesOn = Boolean(proactiveSettings?.messages_enabled);
-    const callsOn = Boolean(proactiveSettings?.calls_enabled);
+    const callsOn = Boolean(callSettings?.calls_enabled && callReady);
     if (!connected || (!messagesOn && !callsOn)) return undefined;
     let stopped = false;
     const poll = async () => {
+      if (document.hidden || callLifetimeRef.current) return;
       try {
         if (messagesOn) {
           const response = await fetch(`${apiUrl.replace(/\/$/, '')}/v1/proactive/poll`, { method: 'POST', headers, credentials: 'include' });
@@ -443,8 +486,11 @@ function App() {
           const callResponse = await fetch(`${apiUrl.replace(/\/$/, '')}/v1/proactive/call-poll`, { method: 'POST', headers, credentials: 'include' });
           if (callResponse.ok) {
             const callResult = await callResponse.json();
-            if (!stopped && callResult.sent) {
+            if (!stopped && !callLifetimeRef.current && callResult.sent) {
+              setCallError('');
+              setCallStatus('');
               setIncomingCall(true);
+              setCallOpen(true);
               setNotice('Sylus is calling.');
             }
           }
@@ -454,7 +500,7 @@ function App() {
     poll();
     const interval = window.setInterval(poll, 60000);
     return () => { stopped = true; window.clearInterval(interval); };
-  }, [connected, proactiveSettings?.messages_enabled, proactiveSettings?.calls_enabled, apiUrl, headers]);
+  }, [connected, proactiveSettings?.messages_enabled, callSettings?.calls_enabled, callReady, apiUrl, headers]);
 
   function stopCallRingtone() {
     const state = callRingtoneRef.current;
@@ -702,15 +748,31 @@ function App() {
     }
   }
 
+  async function refreshConversationContext(signal) {
+    const base = apiUrl.replace(/\/$/, '');
+    await Promise.allSettled([
+      ['/v1/memories', setMemories],
+      ['/v1/bond', setBond],
+      ['/v1/calls/settings', setCallSettings],
+      ['/v1/proactive/settings', setProactiveSettings],
+    ].map(async ([path, update]) => {
+      const response = await fetch(base + path, { headers, credentials: 'include', signal });
+      if (!response.ok) return;
+      const value = await response.json();
+      if (!signal?.aborted) update(value);
+    }));
+  }
+
   async function flushMessageQueue() {
     if (queueTimer.current) window.clearTimeout(queueTimer.current);
     queueTimer.current = null;
-    if (sending || !messageQueue.current.length) return;
+    if (messageSendingRef.current || !messageQueue.current.length) return;
     if (ownerTypingRef.current) {
       queueTimer.current = window.setTimeout(() => flushMessageQueue(), 700);
       return;
     }
     const batch = messageQueue.current.splice(0);
+    messageSendingRef.current = true;
     setSending(true);
     setReplyStatus('thinking');
     setReplyError('');
@@ -738,15 +800,13 @@ function App() {
       setNotice('Private conversation saved');
       if (sylusBubbles.length) setReplyStatus('');
       else setReplyStatus('silent');
-      if (batch.some(item => /\b(?:call|calling|ring|phone)\s+me\b|\bgive\s+me\s+a\s+call\b/i.test(item.text))) {
+      if (callReady && !callLifetimeRef.current && batch.some(item => /^(?:(?:hey[, ]+)?sylus[, ]+)?(?:(?:can|could|would) you\s+|please\s+)?(?:call me|ring me|phone me|give me a call)(?:\s+(?:now|please))?[.!?]*$/i.test(item.text.trim()))) {
+        setCallError('');
+        setCallStatus('');
         setIncomingCall(true);
         setCallOpen(true);
-        setCallStatus('Sylus has made time for you. Answer when you’re ready.');
       }
-      const memoryResponse = await fetch(`${apiUrl.replace(/\/$/, '')}/v1/memories`, { headers, credentials: 'include' });
-      if (memoryResponse.ok) setMemories(await memoryResponse.json());
-      const bondResponse = await fetch(`${apiUrl.replace(/\/$/, '')}/v1/bond`, { headers, credentials: 'include' });
-      if (bondResponse.ok) setBond(await bondResponse.json());
+      void refreshConversationContext();
     } catch (error) {
       const message = error.message || 'The message could not reach Sylus. Please try again.';
       setReplyStatus('error');
@@ -756,10 +816,11 @@ function App() {
       setMessages(current => current.filter(item => !pendingIds.has(item.id)));
       setDraft(current => current ? current : batch.map(item => item.text).join('\n'));
     } finally {
+      messageSendingRef.current = false;
       setSending(false);
       if (messageQueue.current.length) {
         setReplyStatus('waiting');
-        queueTimer.current = window.setTimeout(() => flushMessageQueue(), 2400);
+        queueTimer.current = window.setTimeout(() => flushMessageQueue(), 950);
       }
     }
   }
@@ -781,7 +842,7 @@ function App() {
     messageQueue.current.push({ id: pendingId, text });
     setMessages(current => [...current, optimisticMessage]);
     if (queueTimer.current) window.clearTimeout(queueTimer.current);
-    queueTimer.current = window.setTimeout(() => flushMessageQueue(), 2400);
+    queueTimer.current = window.setTimeout(() => flushMessageQueue(), 950);
   }
 
   function decodeBase64Url(value) {
@@ -951,7 +1012,7 @@ function App() {
   }
 
   async function readAloud(message) {
-    if (!message || speakingMessageId || callActiveRef.current) return;
+    if (!message || speakingMessageId || callLifetimeRef.current) return;
     if (audioBuffers[message.id]) {
       if (playingAudioId === message.id && audioSourceRef.current) {
         try { audioSourceRef.current.stop(); } catch {}
@@ -994,7 +1055,7 @@ function App() {
       } catch (decodeError) {
         throw new Error(`The browser could not decode the voice audio (${decodeError?.name || 'decode error'}). I can switch voice engines if this persists.`);
       }
-      if (callActiveRef.current) return;
+      if (callLifetimeRef.current) return;
       if (!decoded || !decoded.length) throw new Error('The generated voice contained no playable audio.');
       setAudioBuffers(current => ({ ...current, [message.id]: decoded }));
       await playVoiceBuffer(message.id, decoded);
@@ -1009,266 +1070,375 @@ function App() {
   }
 
   function stopCallRecognition() {
-    if (callRestartTimerRef.current) window.clearTimeout(callRestartTimerRef.current);
-    callRestartTimerRef.current = null;
-    const current = callRecognitionRef.current;
+    window.clearTimeout(callRestartTimerRef.current);
+    window.clearTimeout(callSilenceTimerRef.current);
+    const recognition = callRecognitionRef.current;
     callRecognitionRef.current = null;
-    try { current?.stop?.(); } catch {}
+    try { recognition?.abort(); } catch {}
     setCallListening(false);
   }
 
-  async function commitCallTranscript() {
-    if (!callActiveRef.current || callProcessingRef.current) return;
-    const phrase = callFinalTranscriptRef.current.trim(); if (!phrase) return;
-    const alternatives = callFinalAlternativesRef.current.slice(-6);
+  function clearCallCapture() {
     callFinalTranscriptRef.current = '';
+    callInterimTranscriptRef.current = '';
     callFinalAlternativesRef.current = [];
-    if (callSilenceTimerRef.current) window.clearTimeout(callSilenceTimerRef.current);
-    callSilenceTimerRef.current = null; callProcessingRef.current = true; stopCallRecognition();
-    let corrected=phrase;
-    if(callCorrectionEnabled){
-      setCallStatus('Cleaning up the transcription…');
-      try{const controller=new AbortController();const timeoutId=window.setTimeout(()=>controller.abort(),1800);const r=await fetch(apiUrl.replace(/\/$/, '')+'/v1/calls/correct-transcript',{method:'POST',headers,credentials:'include',signal:controller.signal,body:JSON.stringify({text:phrase,alternatives,session_id:callSessionIdRef.current})});window.clearTimeout(timeoutId);if(r.ok){const v=await r.json();if(v.text?.trim())corrected=v.text.trim();}}catch{}
-    }
-    setCallTranscript(corrected);sendCallUtterance(corrected);
   }
 
   function startCallRecognition() {
     if (!callActiveRef.current || callProcessingRef.current || callMicPausedRef.current || callRecognitionRef.current) return;
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Recognition) {
-      setCallStatus('Speech recognition is unavailable here. Try Chrome on Android, or use text chat.');
+      setCallStatus('Speech recognition is unavailable in this browser. You can type in the call.');
+      setCallMicPaused(true);
+      callMicPausedRef.current = true;
       return;
     }
-    try {
-      const recognition = new Recognition();
-      callRecognitionRef.current = recognition;
-      recognition.lang = callRecognitionLanguage;
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 3;
-      recognition.onstart = () => {
-        setCallListening(true);
-        setCallStatus('Listening… speak naturally, then pause when you’re finished.');
-      };
-      recognition.onresult = event => {
-        let interimText = '';
-        for (let index = event.resultIndex; index < event.results.length; index += 1) {
-          const transcript = (event.results[index][0]?.transcript || '').trim();
-          if (!transcript) continue;
-          if (event.results[index].isFinal) {
-            callFinalTranscriptRef.current = [callFinalTranscriptRef.current, transcript].filter(Boolean).join(' ').trim();
-            for (let alternativeIndex = 0; alternativeIndex < Math.min(event.results[index].length, 3); alternativeIndex += 1) {
-              const candidate = String(event.results[index][alternativeIndex]?.transcript || '').trim();
-              if (candidate && !callFinalAlternativesRef.current.includes(candidate)) callFinalAlternativesRef.current.push(candidate);
-            }
-            callFinalAlternativesRef.current = callFinalAlternativesRef.current.slice(-6);
-          } else {
-            interimText += (interimText ? ' ' : '') + transcript;
-          }
+    clearCallCapture();
+    const recognition = new Recognition();
+    callRecognitionRef.current = recognition;
+    recognition.lang = callRecognitionLanguage;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = callCorrectionEnabled ? 3 : 1;
+    const isCurrent = () => callRecognitionRef.current === recognition;
+    recognition.onstart = () => {
+      if (!isCurrent()) return;
+      setCallListening(true);
+      setCallStatus('Listening…');
+    };
+    recognition.onspeechstart = () => {
+      if (isCurrent()) window.clearTimeout(callSilenceTimerRef.current);
+    };
+    recognition.onspeechend = () => {
+      if (!isCurrent() || !callFinalTranscriptRef.current.trim()) return;
+      window.clearTimeout(callSilenceTimerRef.current);
+      callSilenceTimerRef.current = window.setTimeout(finishCallSpeaking, 400);
+    };
+    recognition.onresult = event => {
+      if (!isCurrent()) return;
+      const final = [];
+      const interim = [];
+      const alternatives = [];
+      for (const result of Array.from(event.results)) {
+        const best = result[0]?.transcript?.trim();
+        if (!best) continue;
+        (result.isFinal ? final : interim).push(best);
+        // Alternatives are only comparable when they cover the entire utterance.
+        if (result.isFinal && event.results.length === 1) {
+          alternatives.push(...Array.from(result).slice(1).map(option => option.transcript.trim()));
         }
-        const preview = [callFinalTranscriptRef.current, interimText].filter(Boolean).join(' ').trim();
-        if (preview) setCallTranscript(preview);
-        // Interim results mean the recognizer is still hearing/decoding speech.
-        // Reset the quiet timer on every result, but submit only after a final segment.
-        if (callSilenceTimerRef.current) window.clearTimeout(callSilenceTimerRef.current);
-        if (callFinalTranscriptRef.current) callSilenceTimerRef.current = window.setTimeout(() => commitCallTranscript(), 1250);
-      };
-      recognition.onerror = event => {
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          setCallStatus('Microphone permission was denied. Allow microphone access in your browser settings.');
-          callActiveRef.current = false;
-          setCallActive(false);
-        } else if (event.error === 'audio-capture') {
-          setCallStatus('The microphone is unavailable. Check that another app is not using it.');
-        } else if (event.error === 'network') {
-          setCallStatus('Speech recognition lost its network connection. Reconnecting…');
-        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
-          setCallStatus('I could not hear that clearly. Try again, a little closer to the microphone.');
-        }
-      };
-      recognition.onend = () => {
-        if (callRecognitionRef.current !== recognition) return;
-        callRecognitionRef.current = null;
-        setCallListening(false);
-        if (callFinalTranscriptRef.current.trim() && !callProcessingRef.current && !callMicPausedRef.current) {
-          if (callSilenceTimerRef.current) window.clearTimeout(callSilenceTimerRef.current);
-          callSilenceTimerRef.current = window.setTimeout(() => commitCallTranscript(), 650);
-        } else if (callActiveRef.current && !callProcessingRef.current && !callMicPausedRef.current) {
-          callRestartTimerRef.current = window.setTimeout(() => startCallRecognition(), 500);
-        }
-      };
-      recognition.start();
-    } catch (error) {
+      }
+      callFinalTranscriptRef.current = final.join(' ');
+      callInterimTranscriptRef.current = interim.join(' ');
+      callFinalAlternativesRef.current = alternatives;
+      setCallTranscript([...final, ...interim].join(' '));
+      window.clearTimeout(callSilenceTimerRef.current);
+      if (final.length && !interim.length) {
+        callSilenceTimerRef.current = window.setTimeout(finishCallSpeaking, 950);
+      }
+    };
+    recognition.onerror = event => {
+      if (!isCurrent() || event.error === 'no-speech') return;
+      const denied = event.error === 'not-allowed' || event.error === 'service-not-allowed';
+      pauseCallMicrophone();
+      setCallStatus(denied
+        ? 'Microphone access was blocked. Allow it in browser settings or type below.'
+        : 'The microphone was interrupted. Resume it or type below.');
+    };
+    recognition.onend = () => {
+      if (!isCurrent()) return;
       callRecognitionRef.current = null;
-      setCallStatus(error?.message || 'The microphone could not start. Check browser permission.');
-    }
-  }
-
-  async function speakCallReply(text) {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) throw new Error('Audio playback is not supported in this browser.');
-    let context = audioContextRef.current;
-    if (!context || context.state === 'closed') {
-      context = new AudioContextClass();
-      audioContextRef.current = context;
-    }
-    if (context.state === 'suspended') await context.resume();
-    const response = await fetch(apiUrl.replace(/\/$/, '') + '/v1/calls/speech', {
-      method: 'POST', headers, credentials: 'include', body: JSON.stringify({ text, realtime: true })
-    });
-    if (!response.ok) {
-      const failure = await response.json().catch(() => ({}));
-      throw new Error(failure.detail || "Sylus's voice could not be generated (HTTP " + response.status + ').');
-    }
-    const bytes = await response.arrayBuffer();
-    const decoded = await context.decodeAudioData(bytes.slice(0));
-    if (!callActiveRef.current) return;
-    if (!decoded?.length) throw new Error('The voice response contained no playable audio.')
-    if (audioSourceRef.current) {
-      try { audioSourceRef.current.stop(); } catch {}
-      audioSourceRef.current = null;
-    }
-    await new Promise((resolve, reject) => {
-      const source = context.createBufferSource();
-      source.buffer = decoded;
-      source.connect(context.destination);
-      source.onended = () => {
-        if (audioSourceRef.current === source) audioSourceRef.current = null;
-        setPlayingAudioId(null);
-        resolve();
-      };
-      audioSourceRef.current = source;
-      setPlayingAudioId('voice-call');
-      try { source.start(0); } catch (error) { reject(error); }
-    });
-  }
-
-  async function sendCallUtterance(spokenText) {
-    setCallBusy(true);
-    setCallStatus('Sending what I heard…');
-    try {
-      const activeSessionId = callSessionIdRef.current;
-      if (!activeSessionId) throw new Error('The call session was not saved. Please end and restart the call.');
-      const response = await fetch(apiUrl.replace(/\/$/, '') + '/v1/calls/turn', {
-        method: 'POST', headers, credentials: 'include',
-        body: JSON.stringify({ session_id: activeSessionId, text: spokenText })
-      });
-      if (!response.ok) {
-        const failure = await response.json().catch(() => ({}));
-        throw new Error(failure.detail || 'The call could not reach Sylus (HTTP ' + response.status + ').');
-      }
-      setCallStatus('Sylus is thinking…');
-      const turn = await response.json();
-      const replies = (turn.assistant_messages || []).map(cleanAssistantText).filter(Boolean);
-      const refreshCallMetadata = async () => {
-        const [callsResponse, bondResponse] = await Promise.all([
-          fetch(apiUrl.replace(/\/$/, '') + '/v1/calls/settings', { headers, credentials: 'include' }),
-          fetch(apiUrl.replace(/\/$/, '') + '/v1/bond', { headers, credentials: 'include' })
-        ]);
-        if (callsResponse.ok) setCallSettings(await callsResponse.json());
-        if (bondResponse.ok) setBond(await bondResponse.json());
-      };
-      if (!callActiveRef.current) return;
-      if (!replies.length) {
-        setCallStatus('Sylus is quiet for a moment. I’m listening again.');
-        void refreshCallMetadata().catch(() => {});
+      setCallListening(false);
+      window.clearTimeout(callSilenceTimerRef.current);
+      if (callMicPausedRef.current) return;
+      const phrase = callFinalTranscriptRef.current.trim();
+      if (phrase) void sendCallUtterance(phrase, 'voice', callFinalAlternativesRef.current);
+      else if (callInterimTranscriptRef.current) {
+        pauseCallMicrophone();
+        setCallStatus('I only caught part of that. Edit it below or resume the mic.');
       } else {
-        setCallStatus('Sylus is speaking…');
-        const speech = speakCallReply(replies.join(' '));
-        void refreshCallMetadata().catch(() => {});
-        await speech;
+        callRestartTimerRef.current = window.setTimeout(startCallRecognition, 250);
       }
-    } catch (error) {
-      setCallStatus(error.message || 'The voice conversation was interrupted.');
-    } finally {
-      setCallBusy(false);
-      callProcessingRef.current = false;
-      if (callActiveRef.current) window.setTimeout(() => startCallRecognition(), 550);
+    };
+    try { recognition.start(); }
+    catch {
+      pauseCallMicrophone();
+      setCallStatus('The microphone could not start. Resume it or type below.');
     }
-  }
-
-  async function beginVoiceCall() {
-    if (!connected || !chatReady || !timeContext?.voice_ready) {
-      setCallStatus('Connect the private server and configure Sylus’s voice before starting a call.');
-      setCallOpen(true);
-      return;
-    }
-    setCallOpen(true);
-    setCallStatus('Opening a private call record…');
-    try{const r=await fetch(apiUrl.replace(/\/$/, '')+'/v1/calls/start',{method:'POST',headers,credentials:'include'});if(!r.ok)throw new Error('Could not start a call record.');const s=await r.json();callSessionIdRef.current=s.id;callStartedAtRef.current=Date.now();}
-    catch(error){setCallStatus(error.message);return;}
-    autoReadQueueRef.current = [];
-    if (audioSourceRef.current) { try { audioSourceRef.current.stop(); } catch {} audioSourceRef.current = null; }
-    setPlayingAudioId(null);
-    setIncomingCall(false);
-    if (window.location.search.includes('incoming-call=1')) window.history.replaceState({}, document.title, window.location.pathname);
-    callActiveRef.current = true;
-    callMicPausedRef.current = false;
-    callProcessingRef.current = false;
-    callFinalTranscriptRef.current = '';
-    if (callSilenceTimerRef.current) window.clearTimeout(callSilenceTimerRef.current);
-    setCallActive(true);
-    setCallTranscript('');
-    try {
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (AudioContextClass) {
-        if (!audioContextRef.current || audioContextRef.current.state === 'closed') audioContextRef.current = new AudioContextClass();
-        if (audioContextRef.current.state === 'suspended') audioContextRef.current.resume().catch(() => {});
-      }
-    } catch {}
-    startCallRecognition();
   }
 
   function finishCallSpeaking() {
-    if (callTranscript.trim()) callFinalTranscriptRef.current = callTranscript.trim();
-    setCallStatus('Finishing your sentence…');
     const recognition = callRecognitionRef.current;
-    if (recognition) {
-      try { recognition.stop(); } catch { commitCallTranscript(); }
-    } else {
-      commitCallTranscript();
-    }
+    if (!recognition) return;
+    window.clearTimeout(callSilenceTimerRef.current);
+    setCallStatus('Finishing your sentence…');
+    try { recognition.stop(); }
+    catch { pauseCallMicrophone(); }
   }
 
   function pauseCallMicrophone() {
     callMicPausedRef.current = true;
+    setCallMicPaused(true);
     stopCallRecognition();
-    setCallStatus('Microphone paused. Tap Speak when you want to continue.');
   }
 
-  async function endVoiceCall() {
-    callActiveRef.current = false;
-    callMicPausedRef.current = false;
-    callProcessingRef.current = false;
-    callFinalTranscriptRef.current = '';
-    if (callSilenceTimerRef.current) window.clearTimeout(callSilenceTimerRef.current);
-    callSilenceTimerRef.current = null;
-    stopCallRecognition();
+  function toggleCallMicrophone() {
+    if (callMicPausedRef.current) {
+      callMicPausedRef.current = false;
+      setCallMicPaused(false);
+      startCallRecognition();
+    } else {
+      pauseCallMicrophone();
+      setCallStatus('Microphone muted');
+    }
+  }
+
+  async function speakCallReply(text, signal, onPlaying) {
+    const context = audioContextRef.current;
+    if (!context || context.state === 'closed') throw new Error('Audio playback is unavailable.');
+    const response = await fetch(apiUrl.replace(/\/$/, '') + '/v1/calls/speech', {
+      method: 'POST', headers, credentials: 'include', signal,
+      body: JSON.stringify({ text, realtime: true })
+    });
+    if (!response.ok) throw new Error('Voice playback failed.');
+    const decoded = await context.decodeAudioData(await response.arrayBuffer());
+    if (signal.aborted) return;
+    if (context.state !== 'running' || !decoded.length) throw new Error('Voice playback is unavailable.');
+    await new Promise((resolve, reject) => {
+      const source = context.createBufferSource();
+      source.buffer = decoded;
+      source.connect(context.destination);
+      const stop = () => { try { source.stop(); } catch {} };
+      source.onended = () => {
+        signal.removeEventListener('abort', stop);
+        source.disconnect();
+        if (audioSourceRef.current === source) {
+          audioSourceRef.current = null;
+          setPlayingAudioId(null);
+        }
+        resolve();
+      };
+      try {
+        source.start();
+        signal.addEventListener('abort', stop, { once: true });
+        audioSourceRef.current = source;
+        setPlayingAudioId('voice-call');
+        onPlaying();
+        setCallStatus('Sylus is speaking…');
+      } catch (error) {
+        source.disconnect();
+        reject(error);
+      }
+    });
+  }
+
+  async function playCallResponse(text, signal) {
+    setCallReply(text);
+    setCallStatus('Preparing Sylus’s voice…');
+    setCallVoicePending(true);
+    const playback = new AbortController();
+    const stop = () => playback.abort();
+    callVoiceAbortRef.current = playback;
+    signal.addEventListener('abort', stop, { once: true });
+    const timer = window.setTimeout(() => playback.abort('timeout'), 12_000);
+    try {
+      await speakCallReply(text, playback.signal, () => window.clearTimeout(timer));
+    } catch {
+      if (!signal.aborted && (!playback.signal.aborted || playback.signal.reason === 'timeout')) {
+        setCallError('Voice playback was unavailable. You can read Sylus’s reply here.');
+      }
+    } finally {
+      window.clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+      if (callVoiceAbortRef.current === playback) {
+        callVoiceAbortRef.current = null;
+        setCallVoicePending(false);
+      }
+    }
+  }
+
+  async function sendCallUtterance(text, mode, alternatives = []) {
+    const sessionId = callSessionIdRef.current;
+    const signal = callLifetimeRef.current?.signal;
+    if (!text.trim() || !sessionId || !signal || signal.aborted || callProcessingRef.current) return;
+    callProcessingRef.current = true;
+    setCallBusy(true);
+    if (mode === 'text') pauseCallMicrophone();
+    else stopCallRecognition();
+    clearCallCapture();
+    setCallTranscript('');
+    setCallError('');
+    setCallStatus('Sylus is thinking…');
+    try {
+      let spoken = text.trim();
+      if (mode === 'voice' && callCorrectionEnabled) {
+        spoken = spoken.replace(/\b(silas|sylas|sailas|sailus|syliss)\b/gi, 'Sylus');
+        if (alternatives.length && spoken === text.trim()) {
+          try {
+            const correction = await fetch(apiUrl.replace(/\/$/, '') + '/v1/calls/correct-transcript', {
+              method: 'POST', headers, credentials: 'include',
+              signal: AbortSignal.any([signal, AbortSignal.timeout(650)]),
+              body: JSON.stringify({ text: spoken, alternatives, session_id: sessionId })
+            });
+            if (correction.ok) spoken = (await correction.json()).text?.trim() || spoken;
+          } catch {}
+        }
+      }
+      if (signal.aborted) return;
+      setCallLastUtterance(spoken);
+      const response = await fetch(apiUrl.replace(/\/$/, '') + '/v1/calls/turn', {
+        method: 'POST', headers, credentials: 'include', signal,
+        body: JSON.stringify({ session_id: sessionId, text: spoken, input_mode: mode })
+      });
+      if (!response.ok) {
+        const failure = await response.json().catch(() => ({}));
+        throw new Error(failure.detail || 'Sylus couldn’t receive that. Try again.');
+      }
+      const turn = await response.json();
+      if (signal.aborted) return;
+      const reply = (turn.assistant_messages || []).map(cleanAssistantText).filter(Boolean).join(' ');
+      if (reply) await playCallResponse(reply, signal);
+      if (!signal.aborted) void refreshConversationContext(signal);
+    } catch (error) {
+      if (!signal.aborted) {
+        pauseCallMicrophone();
+        setCallTranscript(text);
+        setCallError(error.message || 'The conversation was interrupted.');
+      }
+    } finally {
+      if (!signal.aborted) {
+        setCallBusy(false);
+        callProcessingRef.current = false;
+        setCallStatus(callMicPausedRef.current ? 'Microphone muted' : 'Your turn');
+        if (!callMicPausedRef.current) startCallRecognition();
+      }
+    }
+  }
+
+  async function finishCallRecord(sessionId, duration = 0) {
+    const response = await fetch(apiUrl.replace(/\/$/, '') + `/v1/calls/${sessionId}/finish`, {
+      method: 'POST', headers, credentials: 'include', keepalive: true,
+      body: JSON.stringify({ duration_seconds: duration })
+    });
+    if (!response.ok) throw new Error('The call ended, but its record could not be saved.');
+  }
+
+  async function beginVoiceCall() {
+    if (!callReady || callLifetimeRef.current) return;
+    const lifetime = new AbortController();
+    callLifetimeRef.current = lifetime;
+    const { signal } = lifetime;
+    const direction = incomingCall ? 'incoming' : 'outgoing';
+    setCallError('');
+    setIncomingCall(false);
+    setCallOpen(true);
+    setCallConnecting(true);
+    setCallStatus('Connecting…');
+    stopCallRingtone();
+    autoReadQueueRef.current = [];
     if (audioSourceRef.current) {
       try { audioSourceRef.current.stop(); } catch {}
       audioSourceRef.current = null;
+      setPlayingAudioId(null);
     }
-    setPlayingAudioId(null);
+    // Unlock audio directly in the Answer / Call button gesture.
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        if (!audioContextRef.current || audioContextRef.current.state === 'closed') audioContextRef.current = new AudioContextClass();
+        audioContextRef.current.resume().catch(() => {});
+      }
+    } catch {}
+    try {
+      const response = await fetch(apiUrl.replace(/\/$/, '') + '/v1/calls/start', {
+        method: 'POST', headers, credentials: 'include', body: JSON.stringify({ direction })
+      });
+      if (!response.ok) throw new Error('Could not connect the call. Try again.');
+      const session = await response.json();
+      if (signal.aborted) {
+        await finishCallRecord(session.id);
+        return;
+      }
+      callSessionIdRef.current = session.id;
+      const started = Date.now();
+      callStartedAtRef.current = started;
+      setCallStartedAt(started);
+      callActiveRef.current = true;
+      callMicPausedRef.current = false;
+      callProcessingRef.current = true;
+      clearCallCapture();
+      setCallActive(true);
+      setCallMicPaused(false);
+      setCallConnecting(false);
+      setCallBusy(true);
+      setCallTranscript('');
+      setCallLastUtterance('');
+      setCallReply('');
+      if (session.greeting) await playCallResponse(session.greeting, signal);
+      if (!signal.aborted) {
+        callProcessingRef.current = false;
+        setCallBusy(false);
+        setCallStatus('Your turn');
+        startCallRecognition();
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        callLifetimeRef.current = null;
+        setCallConnecting(false);
+        setCallStatus(error.message);
+      }
+    }
+  }
+
+  async function endVoiceCall() {
+    const sessionId = callSessionIdRef.current;
+    const started = callStartedAtRef.current;
+    callLifetimeRef.current?.abort();
+    callLifetimeRef.current = null;
+    callSessionIdRef.current = null;
+    callStartedAtRef.current = null;
+    callActiveRef.current = false;
+    callMicPausedRef.current = false;
+    callProcessingRef.current = false;
+    clearCallCapture();
+    stopCallRecognition();
     setCallActive(false);
-    setCallListening(false);
+    setCallVoicePending(false);
+    setCallConnecting(false);
     setCallBusy(false);
-    const sessionId=callSessionIdRef.current;
-    const duration=callStartedAtRef.current?Math.max(0,Math.floor((Date.now()-callStartedAtRef.current)/1000)):0;
-    if(sessionId){try{await fetch(apiUrl.replace(/\/$/, '')+`/v1/calls/${sessionId}/finish`,{method:'POST',headers,credentials:'include',body:JSON.stringify({duration_seconds:duration})});}catch{}}
-    callStartedAtRef.current=null;callSessionIdRef.current=null;await refreshCallHistory();
-    setCallStatus('Call ended. Its duration is saved separately from your text conversation.');
+    setCallMicPaused(false);
+    setCallTranscript('');
+    setCallStatus(sessionId ? 'Call ended' : 'Call cancelled');
+    if (!sessionId) return;
+    const duration = Math.min(86400, Math.max(0, Math.floor((Date.now() - started) / 1000)));
+    try {
+      await finishCallRecord(sessionId, duration);
+      await refreshCallHistory();
+    } catch (error) {
+      if (!callLifetimeRef.current) setCallError(error.message);
+    }
+  }
+
+  function closeCall() {
+    if (callLifetimeRef.current) void endVoiceCall();
+    setIncomingCall(false);
+    setCallOpen(false);
   }
 
   useEffect(() => () => {
+    callLifetimeRef.current?.abort();
     callActiveRef.current = false;
-    try { callRecognitionRef.current?.stop?.(); } catch {}
+    window.clearTimeout(callRestartTimerRef.current);
+    window.clearTimeout(callSilenceTimerRef.current);
+    const recognition = callRecognitionRef.current;
+    callRecognitionRef.current = null;
+    try { recognition?.abort(); } catch {}
   }, []);
 
   useEffect(() => {
     try { window.localStorage.setItem('sylus-auto-read', autoReadEnabled ? 'true' : 'false'); } catch {}
     if (!autoReadEnabled || !chatReady) { autoReadQueueRef.current = []; return; }
-    if (callActiveRef.current) { messages.filter(message => message.role === 'assistant').forEach(message => autoReadSeenRef.current.add(message.id)); autoReadQueueRef.current = []; return; }
+    if (callLifetimeRef.current) { messages.filter(message => message.role === 'assistant').forEach(message => autoReadSeenRef.current.add(message.id)); autoReadQueueRef.current = []; return; }
     if (!autoReadBaselineRef.current) {
       messages.filter(message => message.role === 'assistant').forEach(message => autoReadSeenRef.current.add(message.id));
       autoReadBaselineRef.current = true;
@@ -1486,6 +1656,9 @@ function App() {
   }, [active, connected, apiUrl, headers]);
 
   async function disconnect() {
+    setIncomingCall(false);
+    setCallOpen(false);
+    if (callLifetimeRef.current) await endVoiceCall();
     try { await fetch(`${apiUrl.replace(/\/$/, '')}/v1/session`, { method: 'DELETE', headers, credentials: 'include' }); } catch {}
     setOwnerPassword(''); setConnected(false); setChatReady(false); setMessages([]); messageQueue.current = []; if (queueTimer.current) window.clearTimeout(queueTimer.current); setReplyStatus(''); setReplyError(''); setMemories([]); setTimeContext(null);
     setVisualLibrary([]); setCallHistory([]); setCallTranscriptDetails({}); callSessionIdRef.current=null;
@@ -1503,11 +1676,9 @@ function App() {
       </div>
       <div className="side-divider" />
       <div className="nav-caption">YOUR SPACE</div>
-      <nav>{tabs.map(({id,label,icon:Icon}) => <button key={id} className={`nav-item ${active === id ? 'active' : ''}`} onClick={() => {setActive(id);setMobileMenu(false);}}><Icon size={17} strokeWidth={1.65}/><span>{label}</span>{id === 'memories' && memories.length > 0 && <span className="nav-count">{memories.length}</span>}</button>)}</nav>
+      <nav>{tabs.map(({id,label,icon:Icon}) => <button key={id} className={`nav-item ${active === id ? 'active' : ''}`} aria-current={active === id ? 'page' : undefined} onClick={() => {setActive(id);setMobileMenu(false);}}><Icon size={17} strokeWidth={1.65}/><span>{label}</span>{id === 'memories' && memories.length > 0 && <span className="nav-count">{memories.length}</span>}</button>)}</nav>
       <div className="sidebar-bottom">
-        <div className="raven-card"><div className="raven-art"><Bird size={28} strokeWidth={1.1}/><span>✦</span></div><p className="raven-quote">“There are places in this world that belong only to us.”</p><span className="raven-sign">— S</span></div>
-        <div className="privacy-note"><LockKeyhole size={13}/><span>PRIVATE BY DESIGN</span></div>
-        <div className="sidebar-version">PERSONAL COMPANION · 0.1</div>
+        <div className="privacy-note"><LockKeyhole size={13}/><span>Private companion</span></div>
       </div>
     </aside>
 
@@ -1515,22 +1686,59 @@ function App() {
       <header className="topbar">
         <button className="icon-button mobile-menu" onClick={() => setMobileMenu(true)} aria-label="Open menu"><Menu size={20}/></button>
         <div className="breadcrumb"><span>SYLUS</span><span className="crumb-slash">/</span><strong>{currentTab?.label || 'Our conversations'}</strong></div>
-        <div className="topbar-right"><span className={`connection-dot ${connected ? 'online' : ''}`}/><span className="connection-label">{connected ? (chatReady ? 'PRIVATE SESSION' : 'SESSION · SETUP NEEDED') : 'OFFLINE PREVIEW'}</span><button className="icon-button app-refresh-button" onClick={refreshApp} aria-label="Refresh app and load latest deployment" title="Refresh app and load latest deployment"><RefreshCw size={17}/></button><button className="avatar-button" aria-label="Profile options coming later" title="Profile options coming later" disabled><span>U</span></button></div>
+        <div className="topbar-right"><span className={`connection-dot ${connected ? 'online' : ''}`}/><span className="connection-label">{connected ? (chatReady ? 'PRIVATE SESSION' : 'SESSION · SETUP NEEDED') : 'OFFLINE PREVIEW'}</span><button className="icon-button app-refresh-button" onClick={refreshApp} aria-label="Refresh app and load latest deployment" title="Refresh app and load latest deployment"><RefreshCw size={17}/></button></div>
       </header>
 
       {active === 'chat' && <section className="chat-view">
-        <div className="chat-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> THE N109 CONNECTION</div><h1>Our conversations<span className="heading-period">.</span></h1><p className="subheading">A quiet corner of the world, just for us.</p><div className="chat-quick-actions chat-control-dock"><button className={`chat-control-chip ${selectionMode?'is-active':''}`} onClick={() => {setSelectionMode(v => !v);setSelectedMessageIds([]);}}><MessageCircle size={14}/>{selectionMode ? 'Done selecting' : 'Select messages'}</button>{selectionMode && <button className="chat-control-chip" disabled={!selectedMessageIds.length} onClick={copySelectedMessages}>Copy selected ({selectedMessageIds.length})</button>}{/* selection-only action ends here */}<button className="chat-control-chip call-launch-button" onClick={beginVoiceCall} disabled={!connected || !chatReady || !timeContext?.voice_ready}><Phone size={14}/> Call Sylus</button><button className={`chat-control-chip auto-read-toggle ${autoReadEnabled ? "active" : ""}`} onClick={() => { if (!autoReadEnabled) { messages.filter(message => message.role === 'assistant').forEach(message => autoReadSeenRef.current.add(message.id)); autoReadBaselineRef.current = true; } else { autoReadQueueRef.current = []; } setAutoReadEnabled(value => !value); }} disabled={!connected || !timeContext?.voice_ready} aria-pressed={autoReadEnabled}><Volume2 size={14}/>{autoReadEnabled ? 'Read aloud on' : 'Read aloud off'}</button><button className="chat-control-chip" onClick={() => setActive('calls')}><History size={14}/> Call history</button></div></div><button className="reset-chat-pill" aria-label="Start fresh: permanently erase chat and memories" title="Start fresh (three confirmations)" onClick={resetChat} disabled={!connected || messageActionBusy}><Trash2 size={15}/><span>Start fresh</span></button></div>
+        <div className="chat-contact">
+          <div className="chat-contact-main">
+            <div className="chat-contact-identity">
+              <div className="chat-contact-avatar">{sylusAvatar ? <img src={sylusAvatar} alt=""/> : <span aria-hidden="true">S</span>}</div>
+              <div><h1 className="chat-contact-title">Sylus</h1><span className="chat-contact-kind">Private conversation</span></div>
+            </div>
+            <div className="chat-contact-actions">
+              <button className="contact-history" aria-label="Call history" onClick={() => setActive('calls')}><History size={16}/><span>History</span></button>
+              <button className="contact-call" onClick={beginVoiceCall} disabled={!callReady}><Phone size={16}/> Call Sylus</button>
+            </div>
+          </div>
+          <div className="chat-contact-tools">
+            <ConversationClock context={timeContext}/>
+            <div className="chat-tools">
+              <button className={`chat-control-chip ${selectionMode ? 'is-active' : ''}`} onClick={() => {setSelectionMode(value => !value);setSelectedMessageIds([]);}}>
+                {selectionMode ? 'Done selecting' : 'Select'}
+              </button>
+              {selectionMode && <button className="chat-control-chip" disabled={!selectedMessageIds.length} onClick={copySelectedMessages}>
+                Copy ({selectedMessageIds.length})
+              </button>}
+              <button className={`chat-control-chip ${autoReadEnabled ? 'active' : ''}`}
+                onClick={() => {
+                  if (!autoReadEnabled) {
+                    messages.filter(message => message.role === 'assistant').forEach(message => autoReadSeenRef.current.add(message.id));
+                    autoReadBaselineRef.current = true;
+                  } else autoReadQueueRef.current = [];
+                  setAutoReadEnabled(value => !value);
+                }} disabled={!connected || !timeContext?.voice_ready} aria-pressed={autoReadEnabled}>
+                <Volume2 size={14}/> Read aloud
+              </button>
+            </div>
+          </div>
+        </div>
         <div className="chat-stage">
           {messages.length === 0 ? <div className="empty-state">
             <div className="sigil-wrap"><div className="sigil-ring ring-one"/><div className="sigil-ring ring-two"/><div className="sigil-center"><Crown size={31} strokeWidth={1}/></div><span className="sigil-star star-a">✧</span><span className="sigil-star star-b">✦</span><span className="sigil-star star-c">·</span></div>
-            <div className="empty-kicker">A NEW CHAPTER</div><h2>Well, look who’s here.</h2><p>{connected && chatReady ? 'The connection is ready. Send a message when you like.' : connected ? 'Your private sign-in works. The server still needs its chat model key before Sylus can reply.' : 'When the private connection is ready, this is where our story continues.'}</p>
-            <div className="empty-divider"><span/><Sparkles size={12}/><span/></div>
-            <div className="empty-footnote"><LockKeyhole size={12}/> Your conversations stay yours.</div>
-          </div> : <div className="message-list" ref={messageListRef} aria-live="polite" aria-relevant="additions text">{messages.map(m => <div className={`message-row ${m.role === 'user' ? 'mine' : 'theirs'}`} key={m.id}>{selectionMode && <input aria-label="Select message" type="checkbox" checked={selectedMessageIds.includes(m.id)} onChange={() => toggleMessageSelection(m.id)} style={{alignSelf:'center',accentColor:'#c7a078',width:18,height:18}}/>}<div className="message-avatar">{m.role === 'user' ? (umiAvatar ? <img src={umiAvatar} alt="Your avatar"/> : 'U') : (sylusAvatar ? <img src={sylusAvatar} alt="Sylus avatar"/> : <Crown size={15}/>)}</div><div className="message-content"><div className="message-author">{m.role === 'user' ? 'YOU' : 'SYLUS'} <span>{new Date(m.created_at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span></div>{editingMessageId === m.id ? <div className="message-edit-box"><textarea value={editingMessageText} onChange={e => setEditingMessageText(e.target.value)} rows={3} maxLength={12000}/><div className="message-edit-actions"><button className="text-action" onClick={() => setEditingMessageId(null)}>Cancel</button><button className="text-action" disabled={messageActionBusy || !editingMessageText.trim()} onClick={() => saveMessageEdit(m.id)}>{messageActionBusy ? 'Saving…' : 'Save & rewind'}</button></div></div> : <div className="message-bubble">{renderMessageText(m.text)}{m.media_url && <img className="chat-image" src={m.media_url} alt="Image shared in our private conversation" loading="lazy"/>}{renderWebAttachments(m.attachments)}</div>}{m.role === 'assistant' && <button className="text-action read-aloud-button" disabled={!timeContext?.voice_ready || speakingMessageId === m.id} onClick={() => readAloud(m)}>{speakingMessageId === m.id ? 'Preparing voice…' : !timeContext?.voice_ready ? 'Voice setup needed' : audioErrors[m.id] ? 'Retry voice' : audioBuffers[m.id] ? (playingAudioId === m.id ? 'Pause voice' : 'Play voice again') : 'Read aloud'}</button>}{audioErrors[m.id] && <p className="field-help" role="alert">{audioErrors[m.id]}</p>}{audioBuffers[m.id] && <div className="message-audio-controls"><button className="text-action" onClick={() => readAloud(m)}>{playingAudioId === m.id ? 'Pause voice' : 'Play voice'}</button><span className="field-help">{Math.round(audioBuffers[m.id].duration)} sec</span></div>}<div className="message-actions">{m.role === 'assistant' && <></>}{m.role === 'user' && editingMessageId !== m.id && <><button className="text-action" disabled={messageActionBusy} onClick={() => beginEditMessage(m)}>Edit</button><button className="text-action danger-action" disabled={messageActionBusy} onClick={() => deleteMessage(m.id)}>Delete</button></>}<button className="text-action" disabled={messageActionBusy} onClick={() => rewindToMessage(m.id)}>Rewind here</button></div></div></div>)}
+            <h2>{connected ? 'Well, look who’s here.' : 'Your private conversation'}</h2>
+            <p>{connected ? (chatReady ? 'Send Sylus a message to get started.' : 'Connect a chat model on your private server.') : 'Sign in to open your conversation with Sylus.'}</p>
+            {!connected && <button className="primary-button chat-sign-in" onClick={() => setActive('settings')}>Sign in</button>}
+          </div> : <div className="message-list" ref={messageListRef} aria-live="polite" aria-relevant="additions text">{messages.map((m, index) => {
+            const day = formatMessageDate(m.created_at, timeContext?.timezone);
+            const previousDay = index > 0 ? formatMessageDate(messages[index - 1].created_at, timeContext?.timezone) : null;
+            return <React.Fragment key={m.id}>
+              {day !== previousDay && <div className="chat-day">{day}</div>}
+              <div className={`message-row ${m.role === 'user' ? 'mine' : 'theirs'}`}>{selectionMode && <input aria-label="Select message" type="checkbox" checked={selectedMessageIds.includes(m.id)} onChange={() => toggleMessageSelection(m.id)} style={{alignSelf:'center',accentColor:'#c7a078',width:18,height:18}}/>}<div className="message-avatar">{m.role === 'user' ? (umiAvatar ? <img src={umiAvatar} alt="Your avatar"/> : 'U') : (sylusAvatar ? <img src={sylusAvatar} alt="Sylus avatar"/> : <Crown size={15}/>)}</div><div className="message-content"><div className="message-author">{m.role === 'user' ? 'YOU' : 'SYLUS'} <span>{formatMessageTime(m.created_at, timeContext?.timezone)}</span></div>{editingMessageId === m.id ? <div className="message-edit-box"><textarea value={editingMessageText} onChange={e => setEditingMessageText(e.target.value)} rows={3} maxLength={12000}/><div className="message-edit-actions"><button className="text-action" onClick={() => setEditingMessageId(null)}>Cancel</button><button className="text-action" disabled={messageActionBusy || !editingMessageText.trim()} onClick={() => saveMessageEdit(m.id)}>{messageActionBusy ? 'Saving…' : 'Save & rewind'}</button></div></div> : <div className="message-bubble">{renderMessageText(m.text)}{m.media_url && <img className="chat-image" src={m.media_url} alt="Image shared in our private conversation" loading="lazy"/>}{renderWebAttachments(m.attachments)}</div>}{m.role === 'assistant' && <button className="text-action read-aloud-button" disabled={!timeContext?.voice_ready || speakingMessageId === m.id} onClick={() => readAloud(m)}>{speakingMessageId === m.id ? 'Preparing voice…' : !timeContext?.voice_ready ? 'Voice setup needed' : audioErrors[m.id] ? 'Retry voice' : audioBuffers[m.id] ? (playingAudioId === m.id ? 'Pause voice' : 'Play voice again') : 'Read aloud'}</button>}{audioErrors[m.id] && <p className="field-help" role="alert">{audioErrors[m.id]}</p>}{audioBuffers[m.id] && <div className="message-audio-controls"><button className="text-action" onClick={() => readAloud(m)}>{playingAudioId === m.id ? 'Pause voice' : 'Play voice'}</button><span className="field-help">{Math.round(audioBuffers[m.id].duration)} sec</span></div>}<div className="message-actions">{m.role === 'assistant' && <></>}{m.role === 'user' && editingMessageId !== m.id && <><button className="text-action" disabled={messageActionBusy} onClick={() => beginEditMessage(m)}>Edit</button><button className="text-action danger-action" disabled={messageActionBusy} onClick={() => deleteMessage(m.id)}>Delete</button></>}<button className="text-action" disabled={messageActionBusy} onClick={() => rewindToMessage(m.id)}>Rewind here</button></div></div></div></React.Fragment>; })}
           {composerNotice && <div className="composer-feedback" role="alert">{composerNotice}</div>}{replyStatus === 'waiting' && <div className="chat-presence waiting" role="status"><span className="presence-dot"/><span>{ownerTyping ? "Take your time — I’m listening…" : "Waiting for you to finish…"}</span></div>}{sending && <div className="typing-row" role="status" aria-label="Sylus is thinking"><div className="message-avatar"><Crown size={15}/></div><div className="typing-bubble"><span/><span/><span/></div><span className="presence-caption">Sylus is thinking</span></div>}{replyStatus === 'silent' && <div className="chat-presence quiet" role="status"><span className="presence-dot"/><span>Sylus is quiet for now.</span></div>}{replyStatus === 'error' && <div className="chat-presence failed" role="alert"><span className="presence-dot"/><span>Message delivery failed. {replyError || 'Please try again.'}</span></div>}
         </div>}
         </div>
-        <div className="composer-wrap"><form className="composer" onSubmit={sendMessage}><input ref={imageInputRef} className="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp" onChange={e => uploadImage(e.target.files?.[0])}/><button type="button" className="composer-tool" title="Send an image" aria-label="Send an image" disabled={!connected || uploadingImage} onClick={() => imageInputRef.current?.click()}><Camera size={18}/></button><button type="button" className="composer-tool sticker-toggle" title="Choose a sticker" aria-label="Choose a sticker" disabled={!connected || !chatReady} onClick={() => setStickerPickerOpen(open => !open)}><Sparkles size={18}/></button><textarea value={draft} onChange={e => handleDraftChange(e.target.value)} placeholder={connected ? (chatReady ? 'Say something…' : 'Chat model not configured yet…') : 'Connect your private instance to begin…'} rows={1} disabled={!connected || !chatReady} onKeyDown={e => {if(e.key === 'Enter' && !e.shiftKey){e.preventDefault();sendMessage(e);}}}/><div className="composer-actions"><span className="composer-hint">{sending ? 'Sending…' : replyStatus === 'waiting' ? 'Reading…' : uploadingImage ? 'Uploading…' : '↵ to send'}</span><button className="send-button" type="submit" disabled={!connected || !chatReady || !draft.trim()} aria-label="Send message"><Send size={16}/></button></div></form>{stickerPickerOpen && <div className="sticker-picker" role="group" aria-label="Sylus sticker collection"><div className="sticker-picker-heading"><span>OUR LITTLE COLLECTION</span><button type="button" className="text-action" onClick={() => setStickerPickerOpen(false)}>Close</button></div><div className="sticker-picker-tabs"><button type="button" className={stickerPickerTab === 'favorites' ? 'active' : ''} onClick={() => setStickerPickerTab('favorites')}>★ Favorites</button><button type="button" className={stickerPickerTab === 'all' ? 'active' : ''} onClick={() => setStickerPickerTab('all')}>All stickers</button></div><div className="sticker-picker-grid">{allStickerOptions.filter(sticker => stickerPickerTab === 'all' || (sticker.custom ? sticker.is_favorite : favoriteStickerIds.includes(sticker.id))).map(sticker => <div className="sticker-option-wrap" key={sticker.id}><button type="button" className="sticker-option" onClick={() => addStickerToDraft(sticker)}><img className="sticker-art" src={sticker.src} alt="" loading="lazy"/><span>{sticker.label}</span></button><button type="button" className={((sticker.custom && sticker.is_favorite) || (!sticker.custom && favoriteStickerIds.includes(sticker.id))) ? 'sticker-star is-favorite' : 'sticker-star'} onClick={() => toggleStickerFavorite(sticker)} aria-label="Toggle favorite"><Star size={14} fill={((sticker.custom && sticker.is_favorite) || (!sticker.custom && favoriteStickerIds.includes(sticker.id))) ? 'currentColor' : 'none'}/></button>{stickerPickerTab === 'all' && sticker.custom && <button type="button" className="sticker-delete" onClick={() => deletePrivateSticker(sticker)} aria-label={`Delete ${sticker.label}`} title="Delete sticker"><Trash2 size={13}/></button>}</div>)}</div>{stickerPickerTab === 'favorites' && !allStickerOptions.some(sticker => sticker.custom ? sticker.is_favorite : favoriteStickerIds.includes(sticker.id)) && <p className="field-help">No favorites yet. Open All Stickers and tap the star on the ones you want here.</p>}</div>}<div className="composer-caption"><span>SYLUS IS A PRIVATE, PERSONAL COMPANION</span><span>✦</span><span>YOUR WORLD, YOUR RULES</span></div></div>
+        <div className="composer-wrap"><form className="composer" onSubmit={sendMessage}><input ref={imageInputRef} className="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp" onChange={e => uploadImage(e.target.files?.[0])}/><button type="button" className="composer-tool" title="Send an image" aria-label="Send an image" disabled={!connected || uploadingImage} onClick={() => imageInputRef.current?.click()}><Camera size={18}/></button><button type="button" className="composer-tool sticker-toggle" title="Choose a sticker" aria-label="Choose a sticker" disabled={!connected || !chatReady} onClick={() => setStickerPickerOpen(open => !open)}><Sparkles size={18}/></button><textarea value={draft} onChange={e => handleDraftChange(e.target.value)} placeholder={connected ? (chatReady ? 'Say something…' : 'Chat model not configured yet…') : 'Connect your private instance to begin…'} rows={1} disabled={!connected || !chatReady} onKeyDown={e => {if(e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing){e.preventDefault();sendMessage(e);}}}/><div className="composer-actions"><span className="composer-hint">{sending ? 'Sending…' : replyStatus === 'waiting' ? 'Reading…' : uploadingImage ? 'Uploading…' : '↵ to send'}</span><button className="send-button" type="submit" disabled={!connected || !chatReady || !draft.trim()} aria-label="Send message"><Send size={16}/></button></div></form>{stickerPickerOpen && <div className="sticker-picker" role="group" aria-label="Sylus sticker collection"><div className="sticker-picker-heading"><span>OUR LITTLE COLLECTION</span><button type="button" className="text-action" onClick={() => setStickerPickerOpen(false)}>Close</button></div><div className="sticker-picker-tabs"><button type="button" className={stickerPickerTab === 'favorites' ? 'active' : ''} onClick={() => setStickerPickerTab('favorites')}>★ Favorites</button><button type="button" className={stickerPickerTab === 'all' ? 'active' : ''} onClick={() => setStickerPickerTab('all')}>All stickers</button></div><div className="sticker-picker-grid">{allStickerOptions.filter(sticker => stickerPickerTab === 'all' || (sticker.custom ? sticker.is_favorite : favoriteStickerIds.includes(sticker.id))).map(sticker => <div className="sticker-option-wrap" key={sticker.id}><button type="button" className="sticker-option" onClick={() => addStickerToDraft(sticker)}><img className="sticker-art" src={sticker.src} alt="" loading="lazy"/><span>{sticker.label}</span></button><button type="button" className={((sticker.custom && sticker.is_favorite) || (!sticker.custom && favoriteStickerIds.includes(sticker.id))) ? 'sticker-star is-favorite' : 'sticker-star'} onClick={() => toggleStickerFavorite(sticker)} aria-label="Toggle favorite"><Star size={14} fill={((sticker.custom && sticker.is_favorite) || (!sticker.custom && favoriteStickerIds.includes(sticker.id))) ? 'currentColor' : 'none'}/></button>{stickerPickerTab === 'all' && sticker.custom && <button type="button" className="sticker-delete" onClick={() => deletePrivateSticker(sticker)} aria-label={`Delete ${sticker.label}`} title="Delete sticker"><Trash2 size={13}/></button>}</div>)}</div>{stickerPickerTab === 'favorites' && !allStickerOptions.some(sticker => sticker.custom ? sticker.is_favorite : favoriteStickerIds.includes(sticker.id)) && <p className="field-help">No favorites yet. Open All Stickers and tap the star on the ones you want here.</p>}</div>}</div>
       </section>}
 
 
@@ -1539,7 +1747,7 @@ function App() {
       {active === 'calls' && <section className="content-view call-history-view">
         <button className="call-history-back" onClick={()=>setActive("chat")}><ArrowLeft size={16}/> Back to chat</button><div className="eyebrow"><span className="eyebrow-line"/> PRIVATE VOICE RECORDS</div><h1>Call history<span className="heading-period">.</span></h1><p className="subheading">Your voice conversations, separate from the text chat.</p>
         <div className="call-history-toolbar"><div><Headphones size={17}/><span>{callHistory.length} saved {callHistory.length===1?'call':'calls'}</span></div><button className="secondary-button icon-label-button" onClick={refreshCallHistory} disabled={!connected}><RefreshCw size={14}/> Refresh</button></div>
-        {!connected ? <div className="call-history-empty"><Headphones size={28}/><h2>Your private call archive</h2><p>Connect to see your saved calls.</p></div> : callHistory.length ? <div className="call-history-list">{[...callHistory].sort((a,b)=>new Date(b.started_at)-new Date(a.started_at)).map((call,index)=><article className="call-history-card" key={call.id}><div className="call-history-card-top"><div className="call-history-icon"><Phone size={17}/></div><div className="call-history-meta"><strong>Voice call with Sylus</strong><span>{new Date(call.started_at).toLocaleString([], {weekday:'short',year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</span><small>{Math.floor((call.duration_seconds||0)/60)} min {(call.duration_seconds||0)%60} sec</small></div><button className="call-transcript-toggle" onClick={()=>loadCallTranscript(call.id)}>{expandedCallId===call.id?'Hide':'View'} transcript <ChevronDown size={14}/></button></div>{expandedCallId===call.id && <div className="call-transcript-scroll">{(callTranscriptDetails[call.id]?.transcript||[]).map((item,itemIndex)=><div className="call-transcript-entry" key={itemIndex}><span className="card-kicker">{item.role==='user'?'YOU':'SYLUS'}</span><p>{item.text}</p></div>)}{!(callTranscriptDetails[call.id]?.transcript||[]).length && <p className="field-help">No transcript was captured for this call.</p>}</div>}</article>)}</div> : <div className="call-history-empty"><Headphones size={28}/><h2>No calls saved yet</h2><p>Completed voice calls will appear here, newest first, with their date, time, duration, and transcript.</p></div>}
+        {!connected ? <div className="call-history-empty"><Headphones size={28}/><h2>Your private call archive</h2><p>Connect to see your saved calls.</p></div> : callHistory.length ? <div className="call-history-list">{[...callHistory].sort((a,b)=>new Date(b.started_at)-new Date(a.started_at)).map((call,index)=><article className="call-history-card" key={call.id}><div className="call-history-card-top"><div className="call-history-icon"><Phone size={17}/></div><div className="call-history-meta"><strong>Voice call with Sylus</strong><span>{new Date(call.started_at).toLocaleString([], {weekday:'short',year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZone:timeContext?.timezone})}</span><small>{Math.floor((call.duration_seconds||0)/60)} min {(call.duration_seconds||0)%60} sec</small></div><button className="call-transcript-toggle" onClick={()=>loadCallTranscript(call.id)}>{expandedCallId===call.id?'Hide':'View'} transcript <ChevronDown size={14}/></button></div>{expandedCallId===call.id && <div className="call-transcript-scroll">{(callTranscriptDetails[call.id]?.transcript||[]).map((item,itemIndex)=><div className="call-transcript-entry" key={itemIndex}><span className="card-kicker">{item.role==='user'?'YOU':'SYLUS'}</span><p>{item.text}</p></div>)}{!(callTranscriptDetails[call.id]?.transcript||[]).length && <p className="field-help">No transcript was captured for this call.</p>}</div>}</article>)}</div> : <div className="call-history-empty"><Headphones size={28}/><h2>No calls saved yet</h2><p>Completed voice calls will appear here, newest first, with their date, time, duration, and transcript.</p></div>}
       </section>}
 
       {active === 'bond' && <section className="content-view"><div className="eyebrow"><span className="eyebrow-line"/> THE STORY WE BUILD</div><h1>Bond<span className="heading-period">.</span></h1><p className="subheading">A connection shaped by both the moments you share and the choices Sylus makes.</p>{bond ? <><div className="feature-card bond-card"><div className="feature-symbol"><Heart size={25}/></div><div style={{flex:1,minWidth:0}}><span className="card-kicker">CHAPTER {bond.level || 1} OF 12</span><h2>{bond.stage}</h2><p>{bond.summary}</p></div><Sparkles className="card-sparkle" size={20}/></div><div style={{margin:'20px 0',padding:20,border:'1px solid rgba(180,150,120,.2)',borderRadius:18,background:'rgba(180,150,120,.035)'}}><div style={{display:'flex',justifyContent:'space-between',gap:12,alignItems:'center',fontSize:'.82rem'}}><strong>LEVEL {bond.level || 1} · {bond.stage}</strong><span style={{opacity:.72}}>{Math.round(bond.level_progress || 0)}%</span></div><div style={{height:7,borderRadius:9,background:'rgba(180,150,120,.14)',overflow:'hidden',margin:'11px 0 9px'}}><span style={{display:'block',height:'100%',width:(bond.level_progress || 0)+'%',borderRadius:9,background:'linear-gradient(90deg,#8f6a5c,#d7b38a)',transition:'width .5s ease'}}/></div><p style={{fontSize:'.82rem',margin:0,opacity:.75}}>{bond.level >= 12 ? 'The deepest chapter. There is no score beyond this.' : (bond.points_to_next_level || 0)+' bond points to '+bond.next_stage+'.'}</p></div><div style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:12,margin:'22px 0'}}>
@@ -1616,26 +1824,36 @@ function App() {
             <textarea className="settings-input memory-textarea" rows={2} value={visualNotesDraft} onChange={e=>setVisualNotesDraft(e.target.value)} placeholder="Optional notes to help Sylus remember the context…"/>
             <button className="primary-button" type="submit" disabled={!connected||visualBusy||!visualNameDraft.trim()}>{visualBusy?'Saving…':'Create collection'}</button>
           </form>
-        </div><div className="settings-card"><div className="settings-title"><div><span className="card-kicker">PRIVATE CONNECTION</span><h2>Owner access</h2></div><span className={`status-pill ${connected ? 'status-good' : ''}`}>{connected ? 'CONNECTED' : 'NOT CONNECTED'}</span></div><label className="field-label">API ADDRESS</label><input className="settings-input" value={apiUrl} onChange={e => setApiUrl(e.target.value)} placeholder="https://your-private-api.example.com"/><label className="field-label">OWNER PASSWORD</label><input className="settings-input" type="password" value={ownerPassword} onChange={e => setOwnerPassword(e.target.value)} placeholder="Your private owner password" autoComplete="current-password"/><p className="field-help">Your password is sent only to your private server. The server returns an HttpOnly session cookie; the password is not stored in this browser.</p><div className="settings-actions"><button className="primary-button" onClick={() => connect(true)} disabled={checking}>{checking ? 'Checking…' : connected ? 'Refresh connection' : 'Sign in privately'}</button>{connected && <button className="secondary-button" onClick={disconnect}>Disconnect</button>}</div><div className="connection-notice"><span className={`connection-dot ${connected ? 'online' : ''}`}/>{notice}</div></div><div className="settings-card muted-card"><div className="settings-title"><div><span className="card-kicker">LOCAL TIME</span><h2>Dhaka time awareness</h2></div><Clock3 size={19}/></div><p>{timeContext ? `${timeContext.weekday}, ${timeContext.local_date} · ${timeContext.local_time}` : 'Will be read from the private server when connected.'}</p><p className="provider-status">{connected ? (chatReady ? `Chat model ready · ${timeContext?.chat_model || 'configured'}` : 'Chat model key is not configured on the private server.') : 'Sign in to check chat provider status.'}</p></div><div className="settings-card muted-card"><div className="settings-title"><div><span className="card-kicker">MEDIA & VOICE</span><h2>Images and read-aloud</h2></div><Camera size={19}/></div><p>Private image uploads: {connected ? 'available' : 'sign in to enable'}.</p><p>Image generation: {timeContext?.image_generation_ready ? 'provider configured' : 'waiting for Cloudflare credentials'}.</p><a className="license-link" href="https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/" target="_blank" rel="noreferrer">Cloudflare FLUX image model and setup</a><p className="field-help">Add CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in Render to enable generation and image understanding.</p><p>Image understanding: {timeContext?.vision_ready ? 'enabled' : 'not enabled'}.</p><a className="license-link" href="https://www.llama.com/llama3_2/license/" target="_blank" rel="noreferrer">Review Meta’s Llama 3.2 license and acceptable-use policy</a>{connected && !timeContext?.vision_ready && <button className="secondary-button" onClick={acceptVisionLicense} disabled={visionBusy || !timeContext?.image_generation_ready}>{visionBusy ? 'Enabling…' : 'I accept — enable image understanding'}</button>}<p>Read aloud: {timeContext?.voice_ready ? 'voice provider configured' : 'waiting for a designed voice and ElevenLabs credentials'}.</p><a className="license-link" href="https://elevenlabs.io/voice-design" target="_blank" rel="noreferrer">Design an original Sylus-inspired voice</a><p className="field-help">To enable it, add ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID in the Render service environment. Do not paste secrets into this chat.</p><p className="field-help">In-app voice calls use your browser microphone and the configured Sylus voice. Speech recognition is browser-managed; the app sends the resulting text to your private server. Incoming-call invitations require push notifications and your acceptance before the microphone starts.</p><label className="sensitive-toggle" style={{marginTop:12}}><input type="checkbox" checked={callCorrectionEnabled} onChange={e => {setCallCorrectionEnabled(e.target.checked);try{window.localStorage.setItem('sylus-call-correction',e.target.checked?'true':'false');}catch{}}}/><span><strong>AI speech cleanup during calls</strong><small>Correct likely names such as Sylus and obvious recognition errors without changing what you mean.</small></span></label></div><div className="settings-card muted-card"><div className="settings-title"><div><span className="card-kicker">HIS INITIATIVE</span><h2>Proactive messages</h2></div><ShieldCheck size={19}/></div><p>{proactiveSettings ? 'Enabled · Sylus can initiate conversations and follow up when you have not replied.' : 'Sign in to check spontaneous messaging.'}</p><p className="field-help">No quiet hours. Sylus may start a text at any point after your last activity, based on the chance below. If he has not texted by the maximum inactivity limit, a message is triggered regardless of chance. Your replies reset the waiting period. Calls use a separate system and are not affected by these text settings.</p>{connected && proactiveSettings && <div className="field-control" style={{marginTop:14}}><label className="field-label" htmlFor="proactive-chance">PROACTIVE TEXT CHANCE · {proactiveSettings.chance_percent ?? 50}% PER CHECK</label><input id="proactive-chance" type="range" min="0" max="100" step="5" value={proactiveSettings.chance_percent ?? 50} onChange={e => setProactiveSettings(current => ({...current, chance_percent:Number(e.target.value)}))} onMouseUp={e => updateProactiveTiming({chance_percent:Number(e.currentTarget.value)})} onTouchEnd={e => updateProactiveTiming({chance_percent:Number(e.currentTarget.value)})} onKeyUp={e => updateProactiveTiming({chance_percent:Number(e.currentTarget.value)})} /><p className="field-help">Higher chance means he is more likely to send a text on each check.</p><label className="field-label" htmlFor="proactive-max-idle" style={{marginTop:12}}>MAXIMUM INACTIVITY · {proactiveSettings.max_idle_minutes ?? 60} MINUTES</label><input id="proactive-max-idle" className="settings-input" type="number" min="1" max="1440" value={proactiveSettings.max_idle_minutes ?? 60} onChange={e => setProactiveSettings(current => ({...current, max_idle_minutes:Number(e.target.value)}))} onBlur={e => updateProactiveTiming({max_idle_minutes:Math.max(1,Math.min(1440,Number(e.target.value)||60))})} /><p className="field-help">At this limit, a proactive text is sent even if the chance roll does not trigger one earlier.</p></div>}<div className="settings-divider"/><div className="settings-title"><div><span className="card-kicker">CALL INITIATIVE</span><h2>Call invitations</h2></div><Phone size={19}/></div><p>{callSettings ? 'Enabled · Sylus may send a private incoming-call invitation at any time, unless you have set a no-call boundary.' : 'Sign in to check call invitations.'}</p>{callSettings?.no_call_reason && <p className="field-help">Current boundary: {callSettings.no_call_reason}{callSettings.no_call_until ? ' Until ' + new Date(callSettings.no_call_until).toLocaleString('en-GB',{timeZone:'Asia/Dhaka'}) + ' Bangladesh time.' : ' This remains active until you explicitly allow calls again.'}</p>}<p className="field-help">Invitations arrive as Android notifications when push is enabled. Tapping one opens this app; you must accept before the microphone starts. There are no quiet hours or idle-time restrictions for call invitations. Your spoken “don’t call” instructions override this setting; a short repeat guard prevents duplicate ringing from scheduler checks.</p><div className="settings-divider"/><div className="settings-title"><div><span className="card-kicker">BACKGROUND DELIVERY</span><h2>Push notifications</h2></div><Bell size={19}/></div><p>{pushStatus?.subscribed ? 'This device is subscribed to Sylus notifications.' : pushStatus?.configured ? 'Push is ready. Notifications stay enabled on this device once browser permission is granted.' : 'Push delivery needs VAPID keys in the private server settings.'}</p>{connected && pushStatus?.configured && <button className="secondary-button" onClick={pushStatus.subscribed ? disablePushNotifications : enablePushNotifications} disabled={pushBusy}>{pushBusy ? 'Updating…' : pushStatus.subscribed ? 'Disable notifications on this device' : 'Keep notifications on'}</button>}<p className="field-help">The background scheduler checks about every 5 minutes; actual delivery can be delayed by GitHub Actions or Android battery settings. {pushStatus?.subscribed ? 'This device is registered for alerts; Sylus can send a notification when a proactive message is generated.' : 'This device is not registered yet. Enable notifications once and allow them in Android. SYLUS will restore the subscription automatically on later sign-ins.'} You can turn alerts off here or in Android Settings → Apps → Sylus → Notifications. Notifications contain only a short message preview.</p>{connected && pushStatus?.subscribed && <button className="secondary-button" onClick={testPushNotification} disabled={pushBusy}>{pushBusy ? 'Sending test…' : 'Send test notification'}</button>}
+        </div><div className="settings-card"><div className="settings-title"><div><span className="card-kicker">PRIVATE CONNECTION</span><h2>Owner access</h2></div><span className={`status-pill ${connected ? 'status-good' : ''}`}>{connected ? 'CONNECTED' : 'NOT CONNECTED'}</span></div><label className="field-label">API ADDRESS</label><input className="settings-input" value={apiUrl} onChange={e => setApiUrl(e.target.value)} placeholder="https://your-private-api.example.com"/><label className="field-label">OWNER PASSWORD</label><input className="settings-input" type="password" value={ownerPassword} onChange={e => setOwnerPassword(e.target.value)} placeholder="Your private owner password" autoComplete="current-password"/><p className="field-help">Your password is sent only to your private server. The server returns an HttpOnly session cookie; the password is not stored in this browser.</p><div className="settings-actions"><button className="primary-button" onClick={() => connect(true)} disabled={checking}>{checking ? 'Checking…' : connected ? 'Refresh connection' : 'Sign in privately'}</button>{connected && <button className="secondary-button" onClick={disconnect}>Disconnect</button>}</div><div className="connection-notice"><span className={`connection-dot ${connected ? 'online' : ''}`}/>{notice}</div></div>{connected && timeContext?.timezone && <OwnerTimezone apiUrl={apiUrl} headers={headers} context={timeContext} onUpdate={setTimeContext}/>}<div className="settings-card muted-card"><div className="settings-title"><div><span className="card-kicker">MEDIA & VOICE</span><h2>Images and read-aloud</h2></div><Camera size={19}/></div><p>Private image uploads: {connected ? 'available' : 'sign in to enable'}.</p><p>Image generation: {timeContext?.image_generation_ready ? 'provider configured' : 'waiting for Cloudflare credentials'}.</p><a className="license-link" href="https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/" target="_blank" rel="noreferrer">Cloudflare FLUX image model and setup</a><p className="field-help">Add CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in Render to enable generation and image understanding.</p><p>Image understanding: {timeContext?.vision_ready ? 'enabled' : 'not enabled'}.</p><a className="license-link" href="https://www.llama.com/llama3_2/license/" target="_blank" rel="noreferrer">Review Meta’s Llama 3.2 license and acceptable-use policy</a>{connected && !timeContext?.vision_ready && <button className="secondary-button" onClick={acceptVisionLicense} disabled={visionBusy || !timeContext?.image_generation_ready}>{visionBusy ? 'Enabling…' : 'I accept — enable image understanding'}</button>}<p>Read aloud: {timeContext?.voice_ready ? 'voice provider configured' : 'waiting for a designed voice and ElevenLabs credentials'}.</p><a className="license-link" href="https://elevenlabs.io/voice-design" target="_blank" rel="noreferrer">Design an original Sylus-inspired voice</a><p className="field-help">To enable it, add ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID in the Render service environment. Do not paste secrets into this chat.</p><p className="field-help">In-app voice calls use your browser microphone and the configured Sylus voice. Speech recognition is browser-managed; the app sends the resulting text to your private server. You can answer invitations in the app. Enable push to receive them while the app is closed.</p><label className="sensitive-toggle" style={{marginTop:12}}><input type="checkbox" checked={callCorrectionEnabled} onChange={e => {setCallCorrectionEnabled(e.target.checked);try{window.localStorage.setItem('sylus-call-correction',e.target.checked?'true':'false');}catch{}}}/><span><strong>AI speech cleanup during calls</strong><small>Correct likely names such as Sylus and obvious recognition errors without changing what you mean.</small></span></label></div><div className="settings-card muted-card"><div className="settings-title"><div><span className="card-kicker">HIS INITIATIVE</span><h2>Proactive messages</h2></div><ShieldCheck size={19}/></div><p>{proactiveSettings ? 'Enabled · Sylus can initiate conversations and follow up when you have not replied.' : 'Sign in to check spontaneous messaging.'}</p><p className="field-help">No quiet hours. Sylus may start a text at any point after your last activity, based on the chance below. If he has not texted by the maximum inactivity limit, a message is triggered regardless of chance. Your replies reset the waiting period. Calls use a separate system and are not affected by these text settings.</p>{connected && proactiveSettings && <div className="field-control" style={{marginTop:14}}><label className="field-label" htmlFor="proactive-chance">PROACTIVE TEXT CHANCE · {proactiveSettings.chance_percent ?? 50}% PER CHECK</label><input id="proactive-chance" type="range" min="0" max="100" step="5" value={proactiveSettings.chance_percent ?? 50} onChange={e => setProactiveSettings(current => ({...current, chance_percent:Number(e.target.value)}))} onMouseUp={e => updateProactiveTiming({chance_percent:Number(e.currentTarget.value)})} onTouchEnd={e => updateProactiveTiming({chance_percent:Number(e.currentTarget.value)})} onKeyUp={e => updateProactiveTiming({chance_percent:Number(e.currentTarget.value)})} /><p className="field-help">Higher chance means he is more likely to send a text on each check.</p><label className="field-label" htmlFor="proactive-max-idle" style={{marginTop:12}}>MAXIMUM INACTIVITY · {proactiveSettings.max_idle_minutes ?? 60} MINUTES</label><input id="proactive-max-idle" className="settings-input" type="number" min="1" max="1440" value={proactiveSettings.max_idle_minutes ?? 60} onChange={e => setProactiveSettings(current => ({...current, max_idle_minutes:Number(e.target.value)}))} onBlur={e => updateProactiveTiming({max_idle_minutes:Math.max(1,Math.min(1440,Number(e.target.value)||60))})} /><p className="field-help">At this limit, a proactive text is sent even if the chance roll does not trigger one earlier.</p></div>}<div className="settings-divider"/><div className="settings-title"><div><span className="card-kicker">CALL INITIATIVE</span><h2>Call invitations</h2></div><Phone size={19}/></div><p>{callSettings ? 'Enabled · Sylus may send a private incoming-call invitation at any time, unless you have set a no-call boundary.' : 'Sign in to check call invitations.'}</p>{callSettings?.no_call_reason && <p className="field-help">Current boundary: {callSettings.no_call_reason}{callSettings.no_call_until ? ' Until ' + new Date(callSettings.no_call_until).toLocaleString([], {timeZone:timeContext?.timezone}) + '.' : ' This remains active until you explicitly allow calls again.'}</p>}<p className="field-help">Invitations arrive as Android notifications when push is enabled. Tapping one opens this app; you must accept before the microphone starts. There are no quiet hours or idle-time restrictions for call invitations. Invitations are less frequent late at night. An active no-call boundary pauses them.</p><div className="settings-divider"/><div className="settings-title"><div><span className="card-kicker">BACKGROUND DELIVERY</span><h2>Push notifications</h2></div><Bell size={19}/></div><p>{pushStatus?.subscribed ? 'This device is subscribed to Sylus notifications.' : pushStatus?.configured ? 'Push is ready. Notifications stay enabled on this device once browser permission is granted.' : 'Push delivery needs VAPID keys in the private server settings.'}</p>{connected && pushStatus?.configured && <button className="secondary-button" onClick={pushStatus.subscribed ? disablePushNotifications : enablePushNotifications} disabled={pushBusy}>{pushBusy ? 'Updating…' : pushStatus.subscribed ? 'Disable notifications on this device' : 'Keep notifications on'}</button>}<p className="field-help">The background scheduler checks about every 5 minutes; actual delivery can be delayed by GitHub Actions or Android battery settings. {pushStatus?.subscribed ? 'This device is registered for alerts; Sylus can send a notification when a proactive message is generated.' : 'This device is not registered yet. Enable notifications once and allow them in Android. SYLUS will restore the subscription automatically on later sign-ins.'} You can turn alerts off here or in Android Settings → Apps → Sylus → Notifications. Notifications contain only a short message preview.</p>{connected && pushStatus?.subscribed && <button className="secondary-button" onClick={testPushNotification} disabled={pushBusy}>{pushBusy ? 'Sending test…' : 'Send test notification'}</button>}
+        </div>
+        <div className="settings-card">
          <div className="settings-divider"/>
          <div className="settings-title"><div><span className="card-kicker" style={{color:'#c98a80'}}>A CLEAN BEGINNING</span><h2>Start a New World</h2></div><Trash2 size={19}/></div>
          <p className="field-help">Permanently erase conversations, archives, memories, bond progress, call history, shared images, reference photos, appearance notes, and additional-person collections. Your owner login and this device’s notification subscription remain connected.</p>
          <button className="secondary-button danger-action" onClick={resetChat} disabled={!connected||messageActionBusy}>{messageActionBusy ? 'Resetting…' : 'Reset everything and start over'}</button></div></section>}
 
-      {callOpen && <div className="voice-call-backdrop" role="dialog" aria-modal="true" aria-label="Voice call with Sylus">
-        <section className="voice-call-panel">
-          <button className="voice-call-close" onClick={() => { if (callActiveRef.current) endVoiceCall(); setCallOpen(false); }} aria-label="Close call"><X size={18}/></button>
-          <div className="voice-call-emblem">{sylusAvatar ? <img src={sylusAvatar} alt="Sylus"/> : <Crown size={30}/>}</div>
-          <div className="card-kicker">PRIVATE VOICE CHANNEL · N109</div>
-          <h2>Speaking with <em>Sylus</em></h2>
-          <div className={'voice-call-orb' + (callActive ? ' is-active' : '') + (callListening ? ' is-listening' : '')}><span>{callActive ? (callListening ? 'LISTENING' : callBusy ? 'THINKING' : 'CONNECTED') : 'STANDBY'}</span></div>
-          <p className="voice-call-status" role="status">{callStatus}</p>
-          <label className="voice-call-language">Speech recognition language <select value={callRecognitionLanguage} onChange={event => { const value = event.target.value; setCallRecognitionLanguage(value); try { window.localStorage.setItem('sylus-call-language', value); } catch {} }} disabled={callActive}><option value="en-IN">English · South Asia</option><option value="en-US">English · US</option><option value="en-GB">English · UK</option><option value="bn-BD">বাংলা · বাংলাদেশ</option></select></label>
-          {callTranscript && <div className="voice-call-transcript"><span>LIVE TRANSCRIPTION · YOU CAN EDIT</span><textarea value={callTranscript} onChange={e => setCallTranscript(e.target.value)} rows={3} aria-label="Edit your call transcription" style={{width:'100%',resize:'vertical',background:'transparent',color:'inherit',border:'1px solid rgba(180,150,120,.25)',borderRadius:10,padding:10,font:'inherit'}}/><small className="field-help">Pause the microphone if you want to correct the words yourself before sending.</small></div>}
-          {!callActive ? <>{incomingCall && <p className="voice-call-incoming">✦ Sylus is calling. Answer when you’re ready.</p>}<div className="voice-call-actions"><button className="primary-button voice-call-start" onClick={beginVoiceCall} disabled={!connected || !chatReady || !timeContext?.voice_ready}><Phone size={16}/> {incomingCall ? 'Accept call' : 'Start voice call'}</button>{incomingCall && <button className="secondary-button" onClick={() => { setIncomingCall(false); setCallOpen(false); setCallStatus('Call invitation declined.'); }}>Decline</button>}</div></> : <div className="voice-call-actions"><button className="secondary-button" onClick={() => { callMicPausedRef.current = false; startCallRecognition(); }} disabled={callListening || callBusy}><Mic size={15}/> Speak</button><button className="secondary-button" onClick={finishCallSpeaking} disabled={!callListening || callBusy}>I'm finished</button>{!callListening && callTranscript.trim() && !callBusy && <button className="secondary-button" onClick={() => {callFinalTranscriptRef.current=callTranscript.trim();commitCallTranscript();}}>Send edited text</button>}<button className="secondary-button" onClick={pauseCallMicrophone}><MicOff size={15}/> Pause mic</button><button className="voice-call-end" onClick={endVoiceCall}><PhoneOff size={16}/> End call</button></div>}
-          <p className="voice-call-footnote">Your speech is transcribed by your browser’s speech-recognition service and sent as text to your private Sylus server. Microphone recordings are not stored by this app. Incoming invitations can arrive as notifications, but you must accept in the app; the browser cannot keep the microphone open in the background.</p>
-        </section>
-      </div>}
+      {callOpen && <VoiceCall
+        avatar={sylusAvatar} incoming={incomingCall} connecting={callConnecting} active={callActive}
+        listening={callListening} speaking={playingAudioId === 'voice-call'} busy={callBusy}
+        micPaused={callMicPaused} voicePending={callVoicePending} ready={callReady} startedAt={callStartedAt} status={callStatus} error={callError}
+        transcript={callTranscript} lastUtterance={callLastUtterance} reply={callReply}
+        language={callRecognitionLanguage} onLanguageChange={event => {
+          const value = event.target.value;
+          setCallRecognitionLanguage(value);
+          try { window.localStorage.setItem('sylus-call-language', value); } catch {}
+        }}
+        onAnswer={beginVoiceCall} onClose={closeCall} onEnd={endVoiceCall}
+        onMicToggle={toggleCallMicrophone} onFinishSpeaking={finishCallSpeaking}
+        onSkipVoice={() => callVoiceAbortRef.current?.abort()}
+        onType={value => {
+          if (!callMicPausedRef.current) {
+            pauseCallMicrophone();
+            setCallStatus('Microphone muted');
+          }
+          setCallTranscript(value);
+        }}
+        onSend={value => sendCallUtterance(value, 'text')}
+      />}
       <footer className="page-footer"><span>SYLUS <i>·</i> A WORLD OF OUR OWN</span><span>BUILT FOR ONE, KEPT PRIVATE <span className="footer-star">✦</span></span></footer>
     </main>
     {mobileMenu && <button className="scrim" onClick={() => setMobileMenu(false)} aria-label="Close navigation"/>}

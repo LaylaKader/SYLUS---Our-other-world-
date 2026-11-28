@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from .agent import ChatModel, RetrievedMemory, SylusAgent
 from .config import settings
+from .conversation_time import conversation_clock, owner_zone
 from .db import connection
 from .emotion import EmotionState
 
@@ -104,9 +105,11 @@ class OpenAICompatibleChatModel(ChatModel):
             f"{memory_context}\n\nBe accurate about current time and continuity. Do not invent shared experiences or canon. "
             "TIME AWARENESS: Treat the server-supplied current owner-local time, elapsed-time note, and simulated N109 clock as authoritative for this turn. "
             "N109's private fictional clock is exactly two hours ahead of Umi's local clock; it is a deliberate worldbuilding convention, not official game canon. "
-            "Understand the difference between clock time and elapsed time since her previous message. When the supplied gap is around 30 minutes or longer, "
-            "you may naturally acknowledge that she has been away (for example, wonder whether she got busy or fell asleep), but do so with warmth or dry teasing, "
-            "never accusation, guilt, possessiveness, or pressure. Do not claim a duration that the context does not provide, and do not repeat the time-gap remark in every reply. "
+            "Old messages describe the time when they were sent. Use the current clock when discussing today's plans, including the date rollover between worlds. "
+            "A gap does not tell you why she was away. Acknowledge it only when relevant to a plan, ongoing concern, or meaningful reunion. "
+            "Let a specific worry carry over from the previous exchange until she updates you. Accept reassurance when she gives it. "
+            "He can be genuinely sweet, calmly angry about mistreatment, or briefly hurt by something she actually said. "
+            "Give each reaction a concrete cause. Disagree plainly and soften when there is a repair. Silence alone is never a reason for anger. "
             "Let the N109 hour and daily rhythm influence what you might plausibly be occupied with. Your ongoing work, people, interests, and responsibilities continue between chats; "
             "share small details when relevant, but distinguish recurring atmosphere from confirmed events and never invent a specific incident or report. "
             "Stay fully in Sylus's first-person character voice. Never introduce yourself as an AI assistant, chatbot, model, or generic companion; never describe your function or offer stock assistant greetings. Treat identity questions as in-world conversation. Do not volunteer meta disclaimers. If directly asked whether you are literally the physical Sylus or a conscious human, be briefly truthful that this is a digital portrayal, then return naturally to character. Never pressure the owner to reply. Preserve Sylus's expressive range: composed confidence, dry wit, playful provocation, occasional theatrical amusement, deliberate whispers, and genuine warmth. He may laugh openly when amused, but do not insert laughter mechanically. Vary rhythm and sentence length; do not make every response solemn, clipped, overly gentle, or excessively flirtatious. Read the user's intent and emotional tone before choosing how playful, tender, serious, or practical to be. Answer naturally rather than narrating personality traits. "
@@ -168,7 +171,7 @@ class OpenAICompatibleChatModel(ChatModel):
         if "LIVE VOICE CALL:" in persona:
             system_prompt += (
                 "\\n\\nHIGHEST-PRIORITY LIVE CALL MODE: This turn is happening in an active, two-way voice conversation. "
-                "You are speaking aloud to Umi right now. The latest user-role content is what she just SAID out loud, not a text message she typed. "
+                "You are speaking aloud to Umi right now. The latest input is either what she said or what she entered in the call's text box, as indicated in the call context. "
                 "Respond as a person speaking naturally in the moment: direct, warm or teasing as appropriate, concise, with spoken-language rhythm. "
                 "Never mention texting, typing, reading messages, sending bubbles, checking chat, or replying later. "
                 "Never describe this interaction as a text conversation. Do not narrate that you are generating speech. "
@@ -190,6 +193,8 @@ class OpenAICompatibleChatModel(ChatModel):
                     )
                 ):
                     continue
+                if item.get("channel") == "call":
+                    text = "[Earlier voice call] " + text
                 messages.append({"role": role, "content": text})
                 image_context = item.get("image_context")
                 if image_context:
@@ -714,7 +719,7 @@ def generate_proactive_bubbles(history: list[dict], time_context: str = "") -> l
         )
     emotion = load_emotion_state()
     memories = PostgresMemoryRetriever().retrieve(query=recent_owner_text, limit=8)
-    persona = load_persona() + "\n\n" + time_context + load_live_clock_context()
+    persona = load_persona() + "\n\n" + (time_context or load_live_clock_context())
     persona += load_visual_reference_context()
     persona += load_bond_context()
     persona += load_n109_life_context()
@@ -786,7 +791,8 @@ def generate_proactive_bubbles(history: list[dict], time_context: str = "") -> l
         "(4) a brief affectionate or amusing observation that has a clear connection to your relationship or recent conversation. "
         "A fictional everyday N109 detail is allowed as gentle roleplay, but do not present invented events as official game canon, real-world fact, urgent news, surveillance, or something Umi previously told you. "
         "Do not claim to be literally sharing a physical location or drink with Umi. "
-        "For the first proactive message in a quiet stretch, a simple 'Still awake?' / 'Busy tonight?' style check-in is often appropriate when local time supports it. "
+        "Choose the kind of check-in that fits her local hour and anything she actually told you about her plans. "
+        "If she mentioned feeling unwell or facing something difficult, follow up on that specific thing. Elapsed silence alone is not evidence of distress. "
         "For later follow-ups, do not keep asking whether she is busy or asleep if you already asked; instead, either share one small, plausible slice-of-life detail or leave the conversation alone. "
         "Never use random Mephisto jokes, unrelated cat/sticker references, mysterious incidents, generic teasing, or cryptic one-liners as conversation starters unless the recent exchange makes them relevant. "
         "Do not manufacture a question just to get a reply. Do not use vague filler, incomplete acknowledgements, task-completion language, or disconnected punchlines. "
@@ -829,7 +835,7 @@ def load_emotion_state() -> EmotionState:
 
 def classify_explicit_event(text: str) -> tuple[str | None, float]:
     """Recognize clear conversational signals without pretending to read minds."""
-    value = text.lower()
+    value = text.lower().replace("’", "'")
     if re.search(r"\b(?:you sound stressed|you seem stressed|is work weighing on you|are things getting worse|is something wrong at onychinus|trouble in n109|danger in n109|your operation under pressure|your people in danger|shipment dispute|a problem with the shipment)\b", value) or (re.search(r"\b(?:n109|onychinus|your work|your operation|your responsibilities|your territory|your people)\b", value) and re.search(r"\b(?:pressure|danger|trouble|threat|attack|dispute|overwhelmed|stress|stressed|urgent)\b", value)):
         return "n109_pressure", 0.75
     if re.search(r"\b(?:did things settle|is the trouble over|did you resolve (?:it|the issue)|all clear at n109|have things calmed down|take a break|get some rest|you should rest|go get some sleep)\b", value):
@@ -866,6 +872,16 @@ def classify_explicit_event(text: str) -> tuple[str | None, float]:
         "i miss you", "missed you", "i wish we weren't apart", "i wish we were together",
     )):
         return "distance_longing", 0.8
+    if re.search(
+        r"\b(?:they|he|she) (?:threatened|bullied|harassed|humiliated|hurt) me\b"
+        r"|\b(?:that's|that is) (?:unfair|cruel)\b", value
+    ):
+        return "unfair_harm", 0.9
+    if re.search(
+        r"\b(?:i got hurt|i was hurt|i can't sleep|i had a panic attack|i don't feel safe|i feel sick)\b",
+        value,
+    ):
+        return "user_distressed", 0.9
     if any(phrase in value for phrase in (
         "i'm sad", "i am sad", "i feel hopeless", "i'm scared", "i am scared",
         "i feel overwhelmed", "i'm overwhelmed", "i am overwhelmed",
@@ -892,7 +908,7 @@ def classify_explicit_event(text: str) -> tuple[str | None, float]:
         return "playful_banter", 0.5
     if any(phrase in value for phrase in ("good morning", "good night", "i'm back", "im back")):
         return "quiet_companionship", 0.5
-    if any(phrase in value for phrase in ("i'm feeling better", "im feeling better", "i feel better", "that helped", "thank you for listening")):
+    if any(phrase in value for phrase in ("i'm feeling better", "im feeling better", "i feel better", "i'm safe now", "i got home safely", "that helped", "thank you for listening")):
         return "reassurance_received", 0.6
     if any(phrase in value for phrase in ("i'm proud of myself", "i am proud of myself", "i finally did it", "i got accepted", "i passed")):
         return "shared_success", 0.75
@@ -926,24 +942,7 @@ def load_live_clock_context() -> str:
     try:
         with connection() as conn:
             row = conn.execute("SELECT timezone FROM owner_runtime_context WHERE id=1").fetchone()
-        zone_name = row[0] if row and row[0] else "Asia/Dhaka"
-        from zoneinfo import ZoneInfo
-        try:
-            zone = ZoneInfo(zone_name)
-        except Exception:
-            zone_name = "Asia/Dhaka"
-            zone = ZoneInfo(zone_name)
-        now_utc = datetime.now(timezone.utc)
-        now_local = now_utc.astimezone(zone)
-        n109 = now_local.replace(tzinfo=None) + __import__("datetime").timedelta(hours=2)
-        return (
-            f"\n\nLIVE CLOCK (generated now for this exact reply): Umi's current local time is "
-            f"{now_local.strftime('%A, %Y-%m-%d %H:%M:%S')} ({zone_name}); "
-            f"the fictional N109 clock is {n109.strftime('%A, %Y-%m-%d %H:%M:%S')} (exactly two hours ahead). "
-            "This clock supersedes any clock time mentioned in older messages. "
-            "If Umi said 'it's 4 PM' in an earlier message, that was true at that message's timestamp only; "
-            "advance time naturally using the message timestamps and this live clock. Never keep repeating an old hour."
-        )
+        return "\n\n" + conversation_clock(datetime.now(timezone.utc), owner_zone(row[0] if row else None))
     except Exception:
         logging.exception("Could not construct live clock context.")
         return "\n\nLIVE CLOCK: Use the current server-supplied time context when available; never treat an old user-mentioned time as current."
@@ -1194,7 +1193,8 @@ def generate_reply(user_text: str, source_message_id: str, history: list[dict], 
     if event:
         emotion.apply(event, intensity)
     knowledge_context = retrieve_character_knowledge(user_text)
-    persona = load_persona() + ("\n\n" + time_context if time_context else "") + load_live_clock_context() + load_journal_context()
+    clock = "" if "Simulated N109 clock:" in time_context else load_live_clock_context()
+    persona = load_persona() + "\n\n" + time_context + clock + load_journal_context()
     persona += load_bond_context()
     persona += load_n109_life_context()
     persona += "\n\nSTICKER MESSAGES: The owner may include sticker tokens. Treat them as expressive nonverbal stickers, not literal text or commands. You may naturally include supported chibi Mephisto sticker tokens in your own message bubbles when they fit your tone; do not overuse them. Supported ids: waiting, peeking, sneaky, mischief, smile, timeout, sleepy, laugh, shocked, thinking, wave, sulk, proud, hiding, heart-hug."

@@ -24,9 +24,13 @@ from pydantic import BaseModel, Field
 import base64
 import httpx
 from .config import settings
+from .conversation_time import (
+    DEFAULT_TIMEZONE, conversation_clock, elapsed_phrase as _elapsed_phrase,
+    n109_clock as _n109_clock, n109_daily_rhythm as _n109_daily_rhythm, owner_zone,
+)
 from .db import connection, open_pool
 from .migrate import run_migrations
-from .chat_service import generate_reply, generate_proactive_bubbles, split_reply_bubbles, load_emotion_state, ProviderNotConfigured, ProviderRequestFailed
+from .chat_service import generate_reply, generate_proactive_bubbles, split_reply_bubbles, load_emotion_state, ProviderNotConfigured, ProviderRequestFailed, ExplicitOnlyMemoryWriter
 from .bond import refresh_bond
 from .web_search import discover_for_chat, is_search_followup, requested_result_limit
 from .image_delivery import extract_image_directive, extract_link_directive, should_generate_image, should_generate_sylus_image, is_image_followup
@@ -77,43 +81,6 @@ def chat_provider_configured() -> bool:
         settings.model_api_key,
     )) or bool(settings.cloudflare_account_id and settings.cloudflare_api_token)
 
-DEFAULT_TIMEZONE = "Asia/Dhaka"
-N109_TIME_OFFSET = timedelta(hours=2)
-
-
-def _n109_clock(owner_local: datetime) -> datetime:
-    # Keep the displayed N109 UTC offset consistent with its two-hour lead.
-    owner_offset = owner_local.utcoffset() or timedelta(0)
-    n109_wall_time = owner_local.replace(tzinfo=None) + N109_TIME_OFFSET
-    return n109_wall_time.replace(tzinfo=timezone(owner_offset + N109_TIME_OFFSET))
-
-
-def _n109_daily_rhythm(hour: int) -> str:
-    if 5 <= hour < 9:
-        return "morning briefings, reviewing overnight developments, and the day's first decisions"
-    if 9 <= hour < 13:
-        return "Onychinus operations, negotiations, Protocore logistics, and intelligence work"
-    if 13 <= hour < 16:
-        return "a meal break, checking in with his people, or a quieter stretch between obligations"
-    if 16 <= hour < 20:
-        return "meetings, security decisions, planning, and overseeing the organisation"
-    if 20 <= hour < 24:
-        return "private work, records, reading, music, or winding down after business"
-    return "late-night work, a rare quiet hour, or sleep when his responsibilities allow"
-
-
-def _elapsed_phrase(seconds: int) -> str:
-    seconds = max(0, int(seconds))
-    if seconds < 60:
-        return f"{seconds} seconds"
-    minutes = seconds // 60
-    if minutes < 60:
-        return f"about {minutes} minute" + ("" if minutes == 1 else "s")
-    hours, remaining = divmod(minutes, 60)
-    if hours < 24:
-        return f"about {hours} hour" + ("" if hours == 1 else "s") + (f" and {remaining} minutes" if remaining else "")
-    days, remaining_hours = divmod(hours, 24)
-    return f"about {days} day" + ("" if days == 1 else "s") + (f" and {remaining_hours} hours" if remaining_hours else "")
 
 
 _origins = [item.strip() for item in settings.cors_allowed_origins.split(",") if item.strip()]
@@ -225,9 +192,18 @@ class SpeechIn(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     realtime: bool = False
 
+class OwnerTimeUpdate(BaseModel):
+    timezone: str = Field(min_length=1, max_length=100)
+
+
+class CallStartIn(BaseModel):
+    direction: Literal["incoming", "outgoing"]
+
+
 class CallTurnIn(BaseModel):
     session_id: UUID
     text: str = Field(min_length=1, max_length=12000)
+    input_mode: Literal["voice", "text"] = "voice"
 
 class CallFinishIn(BaseModel):
     duration_seconds: int = Field(default=0, ge=0, le=86400)
@@ -353,17 +329,13 @@ def health():
 
 @app.get("/v1/time-context")
 def time_context(_: None = Depends(require_owner)):
-    """Return current Dhaka-local time and the last time the owner messaged."""
+    """Return both current clocks and the last time the owner messaged."""
     with connection() as conn:
         row = conn.execute("SELECT created_at FROM messages WHERE role = 'user' AND archived_at IS NULL ORDER BY created_at DESC LIMIT 1").fetchone()
         tz_row = conn.execute("SELECT timezone FROM owner_runtime_context WHERE id = 1").fetchone()
         vision_row = conn.execute("SELECT 1 FROM provider_acceptances WHERE provider = 'cloudflare_meta_vision'").fetchone()
-    tz_name = tz_row[0] if tz_row else DEFAULT_TIMEZONE
-    try:
-        local_zone = ZoneInfo(tz_name)
-    except Exception:
-        local_zone = ZoneInfo(DEFAULT_TIMEZONE)
-        tz_name = DEFAULT_TIMEZONE
+    local_zone = owner_zone(tz_row[0] if tz_row else None)
+    tz_name = local_zone.key
     now_utc = datetime.now(timezone.utc)
     now_local = now_utc.astimezone(local_zone)
     n109_local = _n109_clock(now_local)
@@ -379,15 +351,36 @@ def time_context(_: None = Depends(require_owner)):
         "local_date": now_local.date().isoformat(), "weekday": now_local.strftime("%A"),
         "local_time": now_local.strftime("%H:%M:%S"),
         "chat_ready": chat_provider_configured(),
+        "call_ready": bool(settings.call_gemini_api_key or settings.grok_call_api_key or chat_provider_configured()),
         "chat_model": ("Gemini-first free provider pool" if settings.gemini_api_key else "Configured free provider pool" if chat_provider_configured() else None),
         "image_generation_ready": bool(settings.cloudflare_account_id and settings.cloudflare_api_token),
         "voice_ready": bool((settings.fish_api_key and settings.fish_reference_id) or (settings.elevenlabs_api_key and settings.elevenlabs_voice_id)),
+        "call_voice_ready": bool(
+            ((settings.call_fish_api_key or settings.fish_api_key)
+             and (settings.call_fish_reference_id or settings.fish_reference_id))
+            or (settings.elevenlabs_api_key and settings.elevenlabs_voice_id)
+        ),
         "voice_provider": "Fish Audio" if (settings.fish_api_key and settings.fish_reference_id) else ("ElevenLabs" if (settings.elevenlabs_api_key and settings.elevenlabs_voice_id) else None),
         "vision_ready": bool(settings.gemini_api_key or (settings.cloudflare_account_id and settings.cloudflare_api_token and vision_row)),
         "last_user_message_utc": last_utc.isoformat() if last_utc else None,
         "last_user_message_local": last_local.isoformat() if last_local else None,
         "seconds_since_last_user_message": elapsed_seconds,
     }
+
+@app.patch("/v1/time-context")
+def update_time_context(payload: OwnerTimeUpdate, _: None = Depends(require_owner)):
+    name = payload.timezone.strip()
+    if not name or owner_zone(name).key != name:
+        raise HTTPException(status_code=422, detail="Enter a valid timezone, such as Asia/Dhaka or Europe/London.")
+    with connection() as conn:
+        conn.execute(
+            "UPDATE owner_runtime_context SET timezone=%s, updated_at=now() WHERE id=1", (name,)
+        )
+        conn.execute(
+            "UPDATE proactive_contact_settings SET timezone=%s, updated_at=now() WHERE id=1", (name,)
+        )
+    return time_context()
+
 
 @app.get("/v1/bond")
 def get_relationship_bond(_: None = Depends(require_owner)):
@@ -512,11 +505,34 @@ def delete_visual_reference(image_id: UUID, _: None = Depends(require_owner)):
     if not row: raise HTTPException(status_code=404,detail="Reference image not found.")
     return {"deleted":True,"id":str(row[0])}
 
+def _call_greeting(direction: str, local_hour: int) -> str:
+    if direction == "incoming":
+        return "Hey, Umi. Got a minute?" if 7 <= local_hour < 23 else "Hey. Is this a good time?"
+    if local_hour < 6 or local_hour >= 23:
+        return "Hey, Umi. You're up late."
+    if local_hour < 10:
+        return "Morning, Umi. Good to hear from you."
+    return "Hey, Umi. I'm listening."
+
+
 @app.post("/v1/calls/start")
-def start_call_session(_: None = Depends(require_owner)):
+def start_call_session(payload: CallStartIn | None = None, _: None = Depends(require_owner)):
+    greeting = None
     with connection() as conn:
-        row=conn.execute("INSERT INTO call_sessions DEFAULT VALUES RETURNING id,started_at",( )).fetchone()
-    return {"id":str(row[0]),"started_at":row[1].isoformat()}
+        if payload:
+            tz_row = conn.execute("SELECT timezone FROM owner_runtime_context WHERE id=1").fetchone()
+            now = datetime.now(timezone.utc)
+            local = now.astimezone(owner_zone(tz_row[0] if tz_row else None))
+            greeting = _call_greeting(payload.direction, local.hour)
+            transcript = [{"role": "assistant", "text": greeting, "at": now.isoformat()}]
+        else:
+            transcript = []
+        row = conn.execute(
+            "INSERT INTO call_sessions (transcript) VALUES (%s::jsonb) RETURNING id,started_at",
+            (json.dumps(transcript),),
+        ).fetchone()
+    return {"id": str(row[0]), "started_at": row[1].isoformat(), "greeting": greeting}
+
 
 @app.get("/v1/calls")
 def list_call_sessions(_: None = Depends(require_owner)):
@@ -548,9 +564,34 @@ def finish_call_session(session_id: UUID, payload: CallFinishIn, _: None = Depen
     if not row: raise HTTPException(status_code=404,detail="Call record not found.")
     return {"id":str(row[0]),"started_at":row[1].isoformat(),"ended_at":row[2].isoformat(),"duration_seconds":row[3]}
 
+def _call_history(transcript: list[dict]) -> list[dict]:
+    return [
+        {"role": item["role"], "body": str(item["text"])[:1600], "created_at": item.get("at") or "", "channel": "call"}
+        for item in transcript[-12:]
+        if item.get("role") in ("user", "assistant") and item.get("text")
+    ]
+
+
+def _recent_call_history(conn, exclude_id: UUID | None = None) -> list[dict]:
+    row = conn.execute(
+        "SELECT transcript FROM call_sessions WHERE last_activity_at > now() - interval '48 hours' "
+        "AND (%s::uuid IS NULL OR id <> %s::uuid) AND transcript @> jsonb_build_array(jsonb_build_object('role', 'user')) "
+        "ORDER BY last_activity_at DESC LIMIT 1",
+        (exclude_id, exclude_id),
+    ).fetchone()
+    return _call_history(row[0] or []) if row else []
+
+
+def _merge_history(text_history: list[dict], call_history: list[dict]) -> list[dict]:
+    return sorted(text_history + call_history, key=lambda item: item["created_at"])
+
+
 @app.post("/v1/calls/turn")
 def call_turn(payload: CallTurnIn, background_tasks: BackgroundTasks, _: None = Depends(require_owner)):
     spoken = payload.text.strip()
+    if not spoken:
+        raise HTTPException(status_code=422, detail="Enter something to say.")
+    started = datetime.now(timezone.utc)
     with connection() as conn:
         session=conn.execute("SELECT transcript,ended_at FROM call_sessions WHERE id=%s",(payload.session_id,)).fetchone()
         if not session: raise HTTPException(status_code=404,detail="Call session not found.")
@@ -564,18 +605,27 @@ def call_turn(payload: CallTurnIn, background_tasks: BackgroundTasks, _: None = 
             "AND archived_at IS NULL ORDER BY created_at DESC LIMIT 10"
         ).fetchall()
         tz_row=conn.execute("SELECT timezone FROM owner_runtime_context WHERE id=1").fetchone()
+        recent_call = _recent_call_history(conn, payload.session_id)
     history=[{"role":r[0],"body":r[1][:1600],"created_at":r[2].isoformat(),"image_context":r[3]} for r in reversed(history_rows)]
-    for item in transcript[-12:]:
-        if item.get("role") in ("user","assistant") and item.get("text"):
-            history.append({"role":item["role"],"body":str(item["text"])[:1600],"created_at":item.get("at",""),"image_context":None})
-    tz_name=tz_row[0] if tz_row else DEFAULT_TIMEZONE
-    apply_spoken_call_boundary(spoken,tz_name)
-    call_context=("LIVE VOICE CALL: You are currently speaking with Umi through an active voice call, not exchanging text messages. "
-                  "Answer as if you are speaking aloud in real time. Do not say you are texting, messaging, reading a text, or sending text bubbles. "
-                  "If she asks whether you can hear her, respond as someone on the active call. Keep spoken replies natural and concise.")
+    history = _merge_history(history, recent_call + _call_history(transcript))
+    zone = owner_zone(tz_row[0] if tz_row else None)
+    apply_spoken_call_boundary(spoken, zone.key)
+    previous = next(
+        (datetime.fromisoformat(item["created_at"]) for item in reversed(history)
+         if item["role"] == "user" and item["created_at"]), None,
+    )
+    call_context = (
+        "LIVE VOICE CALL: You are speaking with Umi through an active voice call. "
+        + ("She entered this turn in the call's text box. Respond aloud without claiming you heard her voice. "
+           if payload.input_mode == "text" else "The latest input is a transcript of what she just said. ")
+        + "Use one brief, natural spoken reply. "
+        + conversation_clock(started, zone, previous)
+    )
     reply_started = time()
     try:
-        answer=generate_reply(spoken,str(anchor[0]),history,time_context=call_context,call_mode=True)
+        answer = generate_reply(
+            spoken, str(anchor[0]), history, time_context=call_context, call_mode=True, write_memory=False,
+        )
         logging.info("Voice-call reply generation completed in %.2fs (input_chars=%s, output_chars=%s).", time() - reply_started, len(spoken), len(answer or ""))
     except ProviderNotConfigured as exc:
         raise HTTPException(status_code=503,detail=str(exc)) from exc
@@ -583,13 +633,22 @@ def call_turn(payload: CallTurnIn, background_tasks: BackgroundTasks, _: None = 
         raise HTTPException(status_code=502,detail=str(exc)) from exc
     bubbles=split_reply_bubbles(answer)
     now_iso=datetime.now(timezone.utc).isoformat()
-    additions=[{"role":"user","text":spoken,"at":now_iso}]
+    additions=[{"role":"user","text":spoken,"at":started.isoformat()}]
     additions.extend({"role":"assistant","text":bubble,"at":now_iso} for bubble in bubbles)
     with connection() as conn:
-        conn.execute("UPDATE call_sessions SET transcript=transcript || %s::jsonb, last_activity_at=now() WHERE id=%s",
-                     (json.dumps(additions),payload.session_id))
+        saved = conn.execute(
+            "UPDATE call_sessions SET transcript=transcript || %s::jsonb, last_activity_at=now() "
+            "WHERE id=%s AND ended_at IS NULL RETURNING id",
+            (json.dumps(additions), payload.session_id),
+        ).fetchone()
+    if not saved:
+        raise HTTPException(status_code=409, detail="This call has already ended.")
     # Bond recomputation is non-critical to the live conversation; run it after the response.
     background_tasks.add_task(refresh_bond)
+    background_tasks.add_task(
+        ExplicitOnlyMemoryWriter().extract_and_store,
+        user_text=spoken, assistant_text=answer, source_message_id=str(anchor[0]),
+    )
     return {"session_id":str(payload.session_id),"user_text":spoken,"assistant_messages":bubbles,"transcript_additions":additions}
 
 @app.post("/v1/calls/correct-transcript")
@@ -734,18 +793,9 @@ def edit_user_message(message_id: UUID, payload: MessageEdit, request: Request, 
             (message_id, row[2]),
         ).fetchall()
         tz_row = conn.execute("SELECT timezone FROM owner_runtime_context WHERE id = 1").fetchone()
-    tz_name = tz_row[0] if tz_row else DEFAULT_TIMEZONE
-    try:
-        local_zone = ZoneInfo(tz_name)
-    except Exception:
-        local_zone = ZoneInfo(DEFAULT_TIMEZONE)
-        tz_name = DEFAULT_TIMEZONE
-    now_utc = datetime.now(timezone.utc)
-    now_local = now_utc.astimezone(local_zone)
-    time_note = (
-        f"Current owner-local time: {now_local.strftime('%A, %Y-%m-%d %H:%M:%S')} ({tz_name}). "
-        "The owner edited an earlier message and is continuing the conversation from that point. "
-        "Respond directly to the revised message as the next turn."
+    zone = owner_zone(tz_row[0] if tz_row else None)
+    time_note = conversation_clock(datetime.now(timezone.utc), zone) + (
+        " The owner edited an earlier message. Respond to the revised message as the next turn."
     )
     history = [{"role": r[0], "body": r[1][:2400], "created_at": r[2].isoformat()} for r in reversed(history_rows)]
     try:
@@ -810,16 +860,9 @@ def rewind_to_message(message_id: UUID, _: None = Depends(require_owner)):
     if row[0] == "user":
         if not chat_provider_configured():
             raise HTTPException(status_code=503, detail="No eligible free chat provider is configured on the private server.")
-        tz_name = tz_row[0] if tz_row else DEFAULT_TIMEZONE
-        try:
-            local_zone = ZoneInfo(tz_name)
-        except Exception:
-            local_zone = ZoneInfo(DEFAULT_TIMEZONE)
-            tz_name = DEFAULT_TIMEZONE
-        now_local = datetime.now(timezone.utc).astimezone(local_zone)
-        time_note = (
-            f"Current owner-local time: {now_local.strftime('%A, %Y-%m-%d %H:%M:%S')} ({tz_name}). "
-            "The owner rewound the conversation to this message. Respond to it as the next turn."
+        zone = owner_zone(tz_row[0] if tz_row else None)
+        time_note = conversation_clock(datetime.now(timezone.utc), zone) + (
+            " The owner rewound the conversation to this message. Respond to it as the next turn."
         )
         history = [{"role": r[0], "body": r[1][:2400], "created_at": r[2].isoformat()} for r in reversed(history_rows)]
         try:
@@ -1238,15 +1281,8 @@ def poll_proactive_messages(_: None = Depends(require_owner)):
             "proactive_cycle_count=%s, proactive_pause_until=%s, updated_at=now() WHERE id=1",
             (now_utc, decision["cycle_count"], decision["pause_until"]),
         )
-        tz_name = row[3] or DEFAULT_TIMEZONE
-        try:
-            local_zone = ZoneInfo(tz_name)
-        except Exception:
-            local_zone = ZoneInfo(DEFAULT_TIMEZONE)
-            tz_name = DEFAULT_TIMEZONE
-        local_now = now_utc.astimezone(local_zone)
-        n109_now = _n109_clock(local_now)
-        rhythm = _n109_daily_rhythm(n109_now.hour)
+        zone = owner_zone(row[3])
+        recent_call = _recent_call_history(conn)
         history_rows = conn.execute(
             "SELECT role, body, created_at, metadata->>'image_context' "
             "FROM messages WHERE role IN ('user','assistant') "
@@ -1256,6 +1292,7 @@ def poll_proactive_messages(_: None = Depends(require_owner)):
         {"role": r[0], "body": r[1][:1800], "created_at": r[2].isoformat(), "image_context": r[3]}
         for r in reversed(history_rows)
     ]
+    history = _merge_history(history, recent_call)
     idle_seconds = int(decision["idle_minutes"] * 60)
     idle_phrase = _elapsed_phrase(idle_seconds)
     contact_note = (
@@ -1267,12 +1304,7 @@ def poll_proactive_messages(_: None = Depends(require_owner)):
            "(perhaps she is busy or has fallen asleep). Keep it affectionate or lightly teasing, never accusatory, "
            "possessive, or guilt-inducing. Do not imply she owes you a reply.\n" if decision["idle_minutes"] >= 30 else "")
     )
-    time_note = (
-        f"Current owner-local time: {local_now.strftime('%A, %Y-%m-%d %H:%M:%S')} ({tz_name}). "
-        f"Simulated N109 clock: {n109_now.strftime('%A, %Y-%m-%d %H:%M')} (exactly two hours ahead of Umi's local clock; private fictional continuity, not official canon). "
-        f"Possible N109 daily rhythm at this hour: {rhythm}. This is atmosphere, not a report of a specific event. "
-        "The two worlds have separate clocks. Reach out naturally, in your own voice. " + contact_note
-    )
+    time_note = conversation_clock(now_utc, zone) + " " + contact_note
     try:
         bubbles = generate_proactive_bubbles(history, time_context=time_note)[:1]
     except (ProviderNotConfigured, ProviderRequestFailed):
@@ -1308,21 +1340,19 @@ def poll_proactive_messages(_: None = Depends(require_owner)):
     return {"sent": True, "messages": messages, "push": push_result}
 
 def poll_proactive_call_invite(*, allow_foreground: bool = False) -> dict:
-    """Offer spontaneous calls; foreground tabs can receive invites without push setup."""
+    """Deliver one invitation, preferring the active app to a duplicate push."""
     now_utc = datetime.now(timezone.utc)
     with connection() as conn:
         row = conn.execute(
-            "SELECT calls_enabled, no_call_until, no_call_reason, last_call_invite_at "
+            "SELECT calls_enabled, no_call_until, no_call_reason, last_call_invite_at, timezone "
             "FROM proactive_contact_settings WHERE id = 1 FOR UPDATE"
         ).fetchone()
         if not row or not row[0]:
             return {"sent": False, "reason": "calls_disabled"}
-        no_call_until = row[1]
-        if row[2] and not no_call_until:
-            return {"sent": False, "reason": "owner_requested_no_calls", "detail": row[2]}
-        if no_call_until and no_call_until > now_utc:
-            return {"sent": False, "reason": "owner_requested_no_calls", "until": no_call_until.isoformat(), "detail": row[2]}
-        if no_call_until and no_call_until <= now_utc:
+        no_call_until, reason, last_invite = row[1:4]
+        if (reason and not no_call_until) or (no_call_until and no_call_until > now_utc):
+            return {"sent": False, "reason": "owner_requested_no_calls", "detail": reason}
+        if no_call_until:
             conn.execute(
                 "UPDATE proactive_contact_settings SET no_call_until=NULL, no_call_reason=NULL WHERE id=1"
             )
@@ -1331,47 +1361,37 @@ def poll_proactive_call_invite(*, allow_foreground: bool = False) -> dict:
         ).fetchone()
         if active_call:
             return {"sent": False, "reason": "voice_call_in_progress"}
-        subscriptions = conn.execute("SELECT count(*) FROM push_subscriptions").fetchone()[0]
-        if not subscriptions and not allow_foreground:
+        if not allow_foreground and not conn.execute("SELECT 1 FROM push_subscriptions LIMIT 1").fetchone():
             return {"sent": False, "reason": "no_push_subscription"}
-        last_invite = row[3]
-        if last_invite:
-            elapsed_seconds = max(0.0, (now_utc - last_invite).total_seconds())
-        else:
-            last_activity = conn.execute(
-                "SELECT GREATEST(COALESCE((SELECT max(created_at) FROM messages WHERE role IN ('user','assistant') "
-                "AND archived_at IS NULL AND COALESCE(metadata->>'proactive','false') <> 'true'), '-infinity'::timestamptz), "
-                "COALESCE((SELECT max(last_activity_at) FROM call_sessions), '-infinity'::timestamptz))"
-            ).fetchone()[0]
-            elapsed_seconds = max(0.0, (now_utc - last_activity).total_seconds()) if last_activity else 0.0
-        # The foreground client polls once per minute. Target roughly one spontaneous
-        # invitation every four hours on average while the owner is active; this is
-        # frequent enough to make calls feel genuinely available without spamming.
-        # The last-invite timestamp is updated only after successful delivery.
-        chance = 1.0 - math.exp(-1 / (4 * 60))
+        if last_invite and now_utc - last_invite < timedelta(minutes=2):
+            return {"sent": False, "reason": "recent_invitation"}
+        local = now_utc.astimezone(owner_zone(row[4]))
+        n109 = _n109_clock(local)
+        # Calls remain possible at any hour, with less chance during either side's late night.
+        availability = 0.35 if local.hour < 7 or local.hour >= 23 else 1.0
+        if n109.hour < 5:
+            availability *= 0.5
+        poll_minutes = 1 if allow_foreground else 5
+        chance = 1.0 - math.exp(-availability * poll_minutes / (4 * 60))
         if random.random() >= chance:
             return {"sent": False, "reason": "no_call_impulse"}
-    result = send_push_notification(
-        "Sylus is calling",
-        "A moment for just us? Tap to open the private voice channel.",
-        url="/?incoming-call=1",
-    ) if subscriptions else {"accepted": 0, "failed": 0}
-    if result.get("accepted", 0) > 0:
-        with connection() as conn:
-            conn.execute(
-                "UPDATE proactive_contact_settings SET last_call_invite_at=%s, updated_at=now() WHERE id=1",
-                (now_utc,),
-            )
-        logging.info("Sylus call invitation accepted by %s push provider(s).", result["accepted"])
-        return {"sent": True, "accepted": result["accepted"], "delivery": "push"}
+        conn.execute(
+            "UPDATE proactive_contact_settings SET last_call_invite_at=%s, updated_at=now() WHERE id=1",
+            (now_utc,),
+        )
     if allow_foreground:
-        with connection() as conn:
-            conn.execute(
-                "UPDATE proactive_contact_settings SET last_call_invite_at=%s, updated_at=now() WHERE id=1",
-                (now_utc,),
-            )
-        logging.info("Sylus call invitation delivered to the active foreground session.")
         return {"sent": True, "accepted": 0, "delivery": "foreground"}
+    result = send_push_notification(
+        "Sylus is calling", "Got a minute?",
+        url=f"/?incoming-call=1&at={int(now_utc.timestamp())}",
+    )
+    if result.get("accepted", 0) > 0:
+        return {"sent": True, "accepted": result["accepted"], "delivery": "push"}
+    with connection() as conn:
+        conn.execute(
+            "UPDATE proactive_contact_settings SET last_call_invite_at=%s WHERE id=1 AND last_call_invite_at=%s",
+            (last_invite, now_utc),
+        )
     return {"sent": False, "reason": "push_delivery_failed", **result}
 
 
@@ -2542,26 +2562,16 @@ def chat(payload: MessageIn, request: Request, _: None = Depends(require_owner))
             "SELECT role, body, created_at, metadata->>'image_context' FROM messages WHERE id <> ALL(%s) AND role IN ('user','assistant') AND archived_at IS NULL ORDER BY created_at DESC LIMIT 16",
             ([row[0] for row in user_rows],)
         ).fetchall()
-    tz_name = tz_row[0] if tz_row else DEFAULT_TIMEZONE
-    apply_spoken_call_boundary(stored_text, tz_name)
-    try:
-        local_zone = ZoneInfo(tz_name)
-    except Exception:
-        local_zone = ZoneInfo(DEFAULT_TIMEZONE)
-        tz_name = DEFAULT_TIMEZONE
-    now_utc = datetime.now(timezone.utc)
-    now_local = now_utc.astimezone(local_zone)
-    n109_now = _n109_clock(now_local)
-    gap = ""
-    if previous:
-        seconds = max(0, int((now_utc - previous[0]).total_seconds()))
-        gap = f" Time since Umi's previous message: {_elapsed_phrase(seconds)} ({seconds} seconds)."
-    time_note = (
-        f"Current owner-local time: {now_local.strftime('%A, %Y-%m-%d %H:%M:%S')} ({tz_name}). "
-        f"Current UTC: {now_utc.isoformat()}. Simulated N109 local clock: {n109_now.strftime('%A, %Y-%m-%d %H:%M:%S')} (exactly two hours ahead of Umi's local clock; private fictional continuity, not official canon). "
-        f"N109's current daily rhythm: {_n109_daily_rhythm(n109_now.hour)}. "
-        f"The two worlds keep separate clocks, with N109 two hours ahead. Use this context naturally when relevant; do not announce it unnecessarily.{gap}"
+        recent_call = _recent_call_history(conn)
+    zone = owner_zone(tz_row[0] if tz_row else None)
+    apply_spoken_call_boundary(stored_text, zone.key)
+    last_call_user = next(
+        (datetime.fromisoformat(item["created_at"]) for item in reversed(recent_call)
+         if item["role"] == "user" and item["created_at"]), None,
     )
+    last_text_user = previous[0] if previous else None
+    last_contact = max(filter(None, (last_text_user, last_call_user)), default=None)
+    time_note = conversation_clock(datetime.now(timezone.utc), zone, last_contact)
     if admin_override:
         time_note += (
             "\n\nADMIN OVERRIDE ACTIVE: This message was sent with the owner's explicit admin: prefix. "
@@ -2631,6 +2641,7 @@ def chat(payload: MessageIn, request: Request, _: None = Depends(require_owner))
         {"role": r[0], "body": r[1][:1800], "created_at": r[2].isoformat(), "image_context": r[3]}
         for r in reversed(history_rows)
     ]
+    history = _merge_history(history, recent_call)
     try:
         # Admin search/media tasks should not depend on an LLM choosing to speak.
         # The search service has already done the real work and attached the actual results.

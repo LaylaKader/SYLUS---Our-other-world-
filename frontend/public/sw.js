@@ -38,14 +38,17 @@ self.addEventListener('notificationclick', event => {
   event.notification.close();
   const stored = event.notification.data?.url || '/';
   const target = new URL(stored, self.location.origin).href;
-  // Explicit call action always routes to the in-app call invitation screen.
+  const incomingCall = event.notification.data?.kind === 'call';
+  // Keep an open draft or call intact when the notification is opened.
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clients => {
       for (const client of clients) {
-        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
-          client.navigate(target);
+        if (new URL(client.url).origin !== self.location.origin || !('focus' in client)) continue;
+        if (incomingCall && client.url.startsWith(self.registration.scope)) {
+          client.postMessage({ type: 'sylus-incoming-call', url: target });
           return client.focus();
         }
+        return client.navigate(target).then(window => (window || client).focus());
       }
       return self.clients.openWindow(target);
     })

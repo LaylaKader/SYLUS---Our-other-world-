@@ -76,7 +76,7 @@ class EmotionState:
             "meaningful_trust": {"affection": .14, "warmth": .16, "confidence": .03, "tenderness": .10, "protectiveness": .12, "respect": .12, "attachment": .06},
             "user_confided": {"concern": .18, "warmth": .14, "tenderness": .16, "protectiveness": .18, "respect": .14, "vulnerability": .10},
             "user_distressed": {"concern": .30, "warmth": .14, "energy": .06, "protectiveness": .16, "tenderness": .12},
-            "unfair_harm": {"anger": .30, "irritation": .22, "concern": .10, "protectiveness": .16},
+            "unfair_harm": {"anger": .40, "irritation": .22, "concern": .10, "protectiveness": .16},
             "boundary_violated": {"irritation": .30, "anger": .16},
             "frustrating_obstacle": {"irritation": .18, "energy": .08},
             "interesting_discovery": {"curiosity": .28, "amusement": .04, "energy": .06},

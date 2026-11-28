@@ -107,3 +107,9 @@ def test_reply_spacing_is_repaired_without_removing_markdown_emphasis():
     assert split_reply_bubbles("A sharp observation.Rainy day.") == [
         "A sharp observation. Rainy day."
     ]
+
+
+def test_call_transcript_can_signal_worry_anger_and_reassurance():
+    assert classify_explicit_event("I don’t feel safe.") == ("user_distressed", 0.9)
+    assert classify_explicit_event("They humiliated me at work.") == ("unfair_harm", 0.9)
+    assert classify_explicit_event("I got home safely.") == ("reassurance_received", 0.6)

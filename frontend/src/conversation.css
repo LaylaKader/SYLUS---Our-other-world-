@@ -1,0 +1,168 @@
+/* Conversation, with the controls and both clocks outside the message scroll. */
+.chat-view {
+  width: min(100%, 1100px);
+  gap: 14px;
+  padding: 24px clamp(14px, 3.6vw, 48px) 18px;
+}
+.chat-contact {
+  width: 100%;
+  padding: 16px;
+  border: 1px solid #392b38;
+  border-radius: 20px;
+  background: radial-gradient(ellipse at 8% 0%, #34202b, transparent 70%), #1a151d;
+}
+.chat-contact-main, .chat-contact-identity, .chat-contact-actions {
+  display: flex;
+  align-items: center;
+}
+.chat-contact-main { justify-content: space-between; gap: 12px; }
+.chat-contact-identity { gap: 13px; min-width: 0; }
+.chat-contact-avatar {
+  flex: 0 0 50px;
+  height: 50px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 15px;
+  border: 1px solid #775460;
+  background: #422733;
+  color: #f0cfaf;
+  font: 500 25px 'Playfair Display', Georgia, serif;
+}
+.chat-contact-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.chat-contact .chat-contact-title { margin: 0 0 3px; font-size: 26px; line-height: 1; letter-spacing: -.02em; }
+.chat-contact-kind { display: block; color: #c6b3be; font-size: 12px; white-space: nowrap; }
+.chat-contact-actions { gap: 7px; }
+.chat-contact button { font-family: inherit; }
+.chat-contact .contact-call, .chat-contact .contact-history {
+  display: inline-flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.chat-contact .contact-call { background: #ebc5ad; border: 1px solid #ebc5ad; color: #30212b; }
+.chat-contact .contact-call:hover:not(:disabled) { background: #ffddc8; }
+.chat-contact .contact-history { border: 1px solid #543d4a; color: #e5c9d7; background: #251c26; }
+.contact-call:disabled { opacity: .55; cursor: not-allowed; }
+.chat-contact-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 7px 14px;
+  margin-top: 13px;
+  padding-top: 10px;
+  border-top: 1px solid #473442;
+}
+.chat-tools, .chat-clocks { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.chat-clocks { gap: 6px 12px; color: #dbadc2; }
+.chat-clock { display: flex; align-items: baseline; gap: 5px; color: #bca8b7; font-size: 11px; }
+.chat-clock strong { color: #efdbce; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chat-contact .chat-control-chip { font-size: 11px; min-height: 32px; background: transparent; }
+.chat-contact .chat-control-chip.is-active, .chat-contact .chat-control-chip.active { background: #432e3e; }
+.chat-view .chat-stage { background: #151118; border-color: #342835; border-radius: 18px; }
+.chat-view .message-list { max-width: 860px; align-content: start; }
+.chat-view .message-bubble { font-size: 14px; }
+.chat-view .message-author, .chat-view .message-author span { font-size: 11px; color: #bca8b7; }
+.chat-view .message-row.mine .message-bubble { background: #492e3e; }
+.chat-day { display: flex; align-items: center; gap: 12px; color: #b9a6b4; font-size: 11px; }
+.chat-day::before, .chat-day::after { content: ''; height: 1px; background: #382c38; flex: 1; }
+.chat-view .composer-wrap { max-width: 100%; padding: 0; border: 0; background: transparent; }
+.chat-view .composer { border-color: #463545; background: #1d1720; }
+.chat-view .composer textarea { min-width: 0; font-size: 16px; }
+.chat-view .send-button { background: #ebc5ad; color: #30212b; }
+.chat-sign-in { margin-top: 14px; }
+.chat-contact button:focus-visible, .call-card button:focus-visible, .call-card select:focus-visible,
+.call-card input:focus-visible { outline: 2px solid #e9b6c8; outline-offset: 3px; }
+
+.call-dialog {
+  width: min(calc(100% - 24px), 440px);
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid #684657;
+  border-radius: 25px;
+  background: radial-gradient(ellipse at 50% 0%, #402633, transparent 58%), #1b151e;
+  color: #f2e5ed;
+  box-shadow: 0 24px 90px #070508bc;
+}
+.call-dialog::backdrop { background: #0b080de2; backdrop-filter: blur(9px); }
+.call-card { position: relative; padding: 28px 24px 24px; text-align: center; }
+.call-card .voice-call-close { cursor: pointer; }
+.call-avatar {
+  width: 76px;
+  height: 76px;
+  margin: 4px auto 13px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  border-radius: 28px;
+  border: 1px solid #a06c7c;
+  background: #523344;
+  box-shadow: 0 0 0 6px #b67a931a;
+  color: #edc7ac;
+  font: 500 37px 'Playfair Display', Georgia, serif;
+}
+.call-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.call-card h2 { margin: 0 0 6px; font: 500 33px/1.1 'Playfair Display', Georgia, serif; }
+.call-indicator { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 20px; color: #d9b8c8; font-size: 13px; font-variant-numeric: tabular-nums; }
+.call-status { margin: 9px 0 12px; min-height: 1.3em; color: #d8c5d1; font-size: 13px; }
+.call-error { color: #ffb5b5; font-size: 13px; }
+.call-wave { display: flex; align-items: center; gap: 3px; height: 20px; color: #ebadbd; }
+.call-wave i { width: 2px; height: 5px; border-radius: 2px; background: currentColor; }
+.call-wave i:nth-child(2n) { height: 11px; animation-delay: -.28s; }
+.call-wave i:nth-child(3) { height: 16px; animation-delay: -.44s; }
+.call-wave.listening i, .call-wave.speaking i { animation-name: call-wave; animation-duration: .8s; animation-iteration-count: infinite; animation-direction: alternate; }
+.call-wave.speaking { color: #f0c49d; }
+.call-avatar.is-ringing { animation: call-ring 1.8s ease-out infinite; }
+@keyframes call-wave { to { transform: scaleY(.38); } }
+@keyframes call-ring { to { box-shadow: 0 0 0 17px #b67a9300; } }
+.call-caption {
+  display: grid;
+  gap: 10px;
+  text-align: left;
+  max-height: min(29dvh, 190px);
+  overflow: auto;
+  margin: 12px 0;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #4a3847;
+  background: #130f16;
+}
+.call-caption:empty { display: none; }
+.call-caption p { display: grid; gap: 4px; margin: 0; color: #f2e5ed; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.call-caption strong { color: #d1a6ba; font-size: 11px; }
+.call-type { display: flex; gap: 8px; }
+.call-type input, .call-language select { min-width: 0; min-height: 42px; color: #f2e5ed; border: 1px solid #624756; border-radius: 10px; background: #19131b; padding: 0 10px; font: inherit; }
+.call-type input { flex: 1; font-size: 16px; }
+.call-type button { width: 42px; display: grid; place-items: center; border-radius: 10px; border: 1px solid #624756; color: #f0c4ac; background: #382735; }
+.call-type button:disabled, .call-control:disabled { opacity: .5; }
+.call-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+.call-control { display: grid; place-items: center; gap: 6px; border-radius: 13px; border: 1px solid #65495b; min-width: 78px; min-height: 59px; padding: 8px 11px; background: #302331; color: #f4e6ed; font: 600 11px 'DM Sans', sans-serif; cursor: pointer; }
+.call-control-end { color: #ffe3e8; background: #682b41; }
+.call-control-answer { color: #15281e; background: #abdaba; border-color: #abdaba; }
+.call-language { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 7px; color: #c8b2c0; font-size: 12px; }
+.call-privacy { margin-top: 16px; color: #c8b2c0; font-size: 12px; }
+.call-privacy summary { cursor: pointer; }
+.call-privacy p { margin-bottom: 0; }
+@media (max-width: 620px) {
+  .chat-view { gap: 8px; padding: 10px 10px max(9px, env(safe-area-inset-bottom)); }
+  .chat-contact { padding: 10px 12px; border-radius: 15px; }
+  .chat-contact-avatar { flex-basis: 38px; height: 38px; border-radius: 11px; font-size: 20px; }
+  .chat-contact .chat-contact-title { font-size: 21px; }
+  .chat-contact-kind { font-size: 10px; }
+  .chat-contact .contact-call, .chat-contact .contact-history { padding: 0 9px; min-height: 40px; font-size: 12px; }
+  .chat-contact .contact-history span { display: none; }
+  .chat-contact-tools { margin-top: 9px; padding-top: 7px; }
+  .chat-view .message-list { gap: 14px; }
+  .call-card { padding-inline: 15px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .call-wave i, .call-avatar.is-ringing { animation: none; }
+}
