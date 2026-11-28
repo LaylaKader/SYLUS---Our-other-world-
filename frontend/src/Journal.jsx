@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import SectionHeader from './SectionHeader.jsx';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookHeart, Feather, RefreshCw, Sparkles } from 'lucide-react';
 
 const DAILY_GOALS = [
@@ -43,6 +44,8 @@ export default function Journal({ connected, apiUrl, headers }) {
   const [highlights,setHighlights] = useState('');
   const [selected,setSelected] = useState(null);
   const [loading,setLoading] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const dateRequest = useRef(0);
   const [saving,setSaving] = useState(false);
   const [error,setError] = useState('');
   const [notice,setNotice] = useState('');
@@ -59,14 +62,25 @@ export default function Journal({ connected, apiUrl, headers }) {
     finally { setLoading(false); }
   }
   async function openDate(date) {
-    setEntryDate(date);setLoading(true);setError('');setNotice('');
+    if (!date || saving) return;
+    const request = ++dateRequest.current;
+    setOpening(true);
+    setError('');
+    setNotice('');
     try {
-      const response=await fetch(entryUrl(date),{headers,credentials:'include'});
-      if(response.status===404){setSelected(null);setGoals([]);setHighlights('');return;}
-      if(!response.ok) throw new Error('Could not open this journal page.');
-      const entry=normalizeEntry(await response.json());setSelected(entry);setGoals(entry.goals||[]);setHighlights(entry.highlights||'');
-    } catch(e){setError(e.message||'Could not open this date.');}
-    finally{setLoading(false);}
+      const response = await fetch(entryUrl(date), {headers, credentials: 'include'});
+      if (!response.ok && response.status !== 404) throw new Error('Could not open this journal page.');
+      const entry = response.ok ? normalizeEntry(await response.json()) : null;
+      if (request !== dateRequest.current) return;
+      setEntryDate(date);
+      setSelected(entry);
+      setGoals(entry?.goals || []);
+      setHighlights(entry?.highlights || '');
+    } catch (error) {
+      if (request === dateRequest.current) setError(error.message || 'Could not open this date.');
+    } finally {
+      if (request === dateRequest.current) setOpening(false);
+    }
   }
   useEffect(()=>{refresh();},[connected,apiUrl]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(()=>{if(connected)openDate(entryDate);},[connected]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -74,7 +88,7 @@ export default function Journal({ connected, apiUrl, headers }) {
   function toggleGoal(goal){setGoals(current=>current.includes(goal)?current.filter(x=>x!==goal):[...current,goal]);setSelected(null);}
   async function save(event){
     event.preventDefault();
-    if(!connected||saving||(!goals.length&&!highlights.trim()))return;
+    if(!connected||saving||opening||(!goals.length&&!highlights.trim()))return;
     setSaving(true);setError('');setNotice('Sylus is reading your day…');
     try{
       const response=await fetch(base+'/v1/journal',{method:'POST',headers,credentials:'include',body:JSON.stringify({entry_date:entryDate,goals,highlights})});
@@ -139,23 +153,21 @@ export default function Journal({ connected, apiUrl, headers }) {
       @media(max-width:760px){.journal-layout{grid-template-columns:1fr}.journal-goals{grid-template-columns:repeat(2,minmax(0,1fr))}.journal-archive-list{max-height:270px}}
       @media(max-width:430px){.journal-goals{grid-template-columns:1fr}.journal-panel textarea{min-height:210px}}
     `}</style>
-    <div className="eyebrow"><span className="eyebrow-line"/> A QUIET RECORD OF OUR DAYS</div>
-    <h1>Journal<span className="heading-period">.</span></h1>
-    <p className="subheading journal-intro">A little scrapbook of your days. Save the messy details, the tiny wins, the things you almost forgot to tell someone. Sylus will leave a note beside yours.</p>
+    <SectionHeader title="Journal" description="Write about your day and revisit Sylus’s reflections."/>
     {!connected ? <div className="feature-card"><BookHeart size={22}/><div><h2>Your private journal</h2><p>Sign in to write and revisit your daily entries.</p></div></div> : <div className="journal-layout">
       <form className="journal-panel" onSubmit={save}>
-        <div className="journal-date-row"><div><span className="card-kicker">TODAY, OR ANY DAY YOU CHOOSE</span><h2>{entryDate===today()?'A little page for today':'A page from '+new Date(entryDate+'T12:00:00').toLocaleDateString(undefined,{month:'long',day:'numeric',year:'numeric'})}</h2></div><input type="date" value={entryDate} onChange={e=>openDate(e.target.value)}/></div>
+        <div className="journal-date-row"><div><span className="card-kicker">TODAY, OR ANY DAY YOU CHOOSE</span><h2>{entryDate===today()?'A little page for today':'A page from '+new Date(entryDate+'T12:00:00').toLocaleDateString(undefined,{month:'long',day:'numeric',year:'numeric'})}</h2></div><input type="date" aria-label="Journal date" disabled={opening || saving} value={entryDate} onChange={e=>openDate(e.target.value)}/></div>
         <div className="journal-section-kicker">THE LITTLE THINGS YOU DID</div>
-        <div className="journal-goals">{DAILY_GOALS.map(item=><label className="journal-goal" key={item.label}><input type="checkbox" checked={goals.includes(item.label)} onChange={()=>toggleGoal(item.label)}/><span className="goal-icon">{item.icon}</span><span className="goal-copy">{item.label}<small>{item.hint}</small></span><span className="goal-check">✓</span></label>)}</div>
+        <div className="journal-goals">{DAILY_GOALS.map(item=><label className="journal-goal" key={item.label}><input type="checkbox" disabled={opening || saving} checked={goals.includes(item.label)} onChange={()=>toggleGoal(item.label)}/><span className="goal-icon">{item.icon}</span><span className="goal-copy">{item.label}<small>{item.hint}</small></span><span className="goal-check">✓</span></label>)}</div>
         <div className="journal-writing-head"><div className="journal-section-kicker">LET IT ALL OUT</div><p>Start anywhere. A small moment, a long story, something that made you laugh, or something you’re still figuring out. This page is yours.</p></div>
-        <div className="journal-prompt-chips">{['Today, the moment I keep replaying…','Something that made me feel…','The part I wish had gone differently…','One thing I want to remember…'].map(prompt=><button type="button" className="journal-prompt-chip" key={prompt} onClick={()=>{setHighlights(value => (value ? value + '\n\n' : '') + prompt + ' ');setSelected(null);}}>{prompt}</button>)}</div><textarea id="journal-highlights" maxLength={4000} value={highlights} onChange={e=>{setHighlights(e.target.value);setSelected(null);}} placeholder={'Dear diary…\n\nWhat happened today? Who did you see? What was going through your mind? You can write as much or as little as you like…'}/>
+        <div className="journal-prompt-chips">{['Today, the moment I keep replaying…','Something that made me feel…','The part I wish had gone differently…','One thing I want to remember…'].map(prompt=><button type="button" className="journal-prompt-chip" disabled={opening || saving} key={prompt} onClick={()=>{setHighlights(value => (value ? value + '\n\n' : '') + prompt + ' ');setSelected(null);}}>{prompt}</button>)}</div><textarea id="journal-highlights" aria-label="Journal entry" disabled={opening || saving} maxLength={4000} value={highlights} onChange={e=>{setHighlights(e.target.value);setSelected(null);}} placeholder={'Dear diary…\n\nWhat happened today? Who did you see? What was going through your mind? You can write as much or as little as you like…'}/>
         <p className="field-help">{highlights.length}/4000 · No perfect wording needed. Just write it how you remember it.</p>
-        <button className="primary-button" type="submit" disabled={saving||(!goals.length&&!highlights.trim())}>{saving?'Saving your day…':selected?'Save changes & hear Sylus again':'Save journal & hear Sylus’s thoughts'}</button>
-        {notice&&<p className="journal-notice" role="status">{notice}</p>}{error&&<p className="journal-error" role="alert">{error}</p>}
+        <button className="primary-button" type="submit" disabled={opening||saving||(!goals.length&&!highlights.trim())}>{saving?'Saving your day…':selected?'Save changes & hear Sylus again':'Save journal & hear Sylus’s thoughts'}</button>
+        {opening && <p className="journal-notice" role="status">Opening journal page…</p>}{notice&&<p className="journal-notice" role="status">{notice}</p>}{error&&<p className="journal-error" role="alert">{error}</p>}
         {selected&&<div className="journal-reflection"><span className="card-kicker"><Sparkles size={13} style={{display:'inline',verticalAlign:'middle'}}/> A NOTE FROM SYLUS</span><p>{selected.sylus_thoughts}</p><div className="reflection-date">{new Date(selected.entry_date+'T12:00:00').toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric',year:'numeric'})} · KEPT BETWEEN US</div>{audioUrl?<audio className="journal-audio" controls preload="none" src={audioUrl}/> : <p className="field-help">The written reflection is saved. A voice note is not available for this entry.</p>}</div>}
       </form>
-      <aside className="journal-archive"><div className="journal-date-row"><div><span className="card-kicker">YOUR PRIVATE ARCHIVE</span><h2>Saved days</h2></div><button className="secondary-button" type="button" onClick={refresh} disabled={loading}><RefreshCw size={14}/></button></div>
-        {loading?<p className="field-help">Opening your journal…</p>:sortedEntries.length?<div className="journal-archive-list">{sortedEntries.map(entry=><button type="button" key={entry.entry_date} className={'journal-date-button'+(entry.entry_date===entryDate?' active':'')} onClick={()=>openDate(entry.entry_date)}><span><strong>{new Date(entry.entry_date+'T12:00:00').toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}</strong><br/><small>{entry.goals?.length||0} little wins · {entry.highlights?'your note saved':'no note'}</small></span><span>{entry.has_audio?'♫':'✧'}</span></button>)}</div>:<div className="journal-archive-empty">Your little collection starts here. Save a page and it will be waiting for you here, whenever you want to revisit it.</div>}
+      <aside className="journal-archive"><div className="journal-date-row"><div><span className="card-kicker">YOUR PRIVATE ARCHIVE</span><h2>Saved days</h2></div><button className="secondary-button" type="button" onClick={refresh} disabled={loading} aria-label="Refresh saved days"><RefreshCw size={14}/></button></div>
+        {loading?<p className="field-help">Opening your journal…</p>:sortedEntries.length?<div className="journal-archive-list">{sortedEntries.map(entry=><button type="button" key={entry.entry_date} disabled={opening || saving} aria-pressed={entry.entry_date===entryDate} className={'journal-date-button'+(entry.entry_date===entryDate?' active':'')} onClick={()=>openDate(entry.entry_date)}><span><strong>{new Date(entry.entry_date+'T12:00:00').toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'})}</strong><br/><small>{entry.goals?.length||0} little wins · {entry.highlights?'your note saved':'no note'}</small></span><span>{entry.has_audio?'♫':'✧'}</span></button>)}</div>:<div className="journal-archive-empty">Your little collection starts here. Save a page and it will be waiting for you here, whenever you want to revisit it.</div>}
       </aside>
     </div>}
     <div className="small-note"><Feather size={15}/> No streaks, scores, or pressure. Just a place to keep your days.</div>

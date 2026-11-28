@@ -63,7 +63,7 @@ export function OwnerTimezone({ apiUrl, headers, context, onUpdate }) {
     }
   }
 
-  return <form className="settings-card" onSubmit={save}>
+  return <form className="settings-card" id="settings-time" tabIndex={-1} onSubmit={save}>
     <div className="settings-title"><h2>Conversation time</h2></div>
     <label className="field-label" htmlFor="owner-timezone">YOUR TIMEZONE</label>
     <input id="owner-timezone" className="settings-input" value={value} onChange={event => setValue(event.target.value)}

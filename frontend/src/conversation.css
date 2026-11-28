@@ -184,3 +184,48 @@
 .bond-activity-bars i { width: min(24%,15px); background: var(--bond-series); border-radius: 3px; }
 .bond-activity-detail { margin-top: 10px; }
 .bond-moment-side { display: inline-block; margin-inline-start: 8px; padding: 2px 6px; border-radius: 8px; background: #372536; color: #eed5e2; opacity: 1 !important; }
+
+.section-header {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  padding: clamp(16px, 3vw, 24px);
+  margin-bottom: 19px;
+  border: 1px solid #493544;
+  border-radius: 18px;
+  background: radial-gradient(ellipse at top left, #382431, transparent 76%), #1a151d;
+}
+.content-view .section-header h1 {
+  margin: 0 0 6px;
+  font-size: clamp(29px, 4vw, 39px);
+  line-height: 1.08;
+}
+.section-header p { margin: 0; color: #ccb6c4; font-size: 13px; line-height: 1.5; }
+.section-header-actions { display: flex; align-items: center; gap: 8px; }
+.section-header-actions button, .settings-jump button { min-height: 40px; }
+.settings-jump { display: flex; flex-wrap: wrap; gap: 7px; margin: 0 0 20px; }
+.settings-view [id^="settings-"] { scroll-margin-top: 85px; }
+.settings-view [id^="settings-"]:focus-visible, .gallery-image-open:focus-visible, .gallery-viewer button:focus-visible {
+  outline: 2px solid #e9b6c8;
+  outline-offset: 3px;
+}
+.gallery-create { margin: 16px 0; border: 1px solid #503a48; border-radius: 13px; background: #201820; }
+.gallery-create summary { cursor: pointer; padding: 13px 15px; color: #f0d7e3; font-weight: 600; }
+.gallery-create .image-generator-card { margin: 0 10px 10px; }
+.gallery-image-open { display: block; width: 100%; padding: 0; border: 0; background: #151118; cursor: zoom-in; }
+.gallery-image-open img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; }
+.gallery-viewer { width: min(94vw, 820px); max-height: 94dvh; padding: 12px; color: #e9d8e1; border: 1px solid #604653; border-radius: 15px; background: #1e1720; }
+.gallery-viewer::backdrop { background: #0b080de8; }
+.gallery-viewer-controls { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.gallery-viewer-controls span { flex: 1; }
+.gallery-viewer-controls button { min-width: 40px; min-height: 40px; display: grid; place-items: center; border: 1px solid #644857; border-radius: 9px; background: #30212d; color: #f1dce7; cursor: pointer; }
+.gallery-viewer-controls button:disabled { opacity: .48; }
+.gallery-viewer img { display: block; width: 100%; max-height: 72dvh; object-fit: contain; }
+.gallery-viewer p { margin: 10px 0 0; overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .settings-view [id^="settings-"] { scroll-margin-top: 72px; }
+  .journal-view textarea, .settings-view .settings-input, .memory-library-view .settings-input,
+  .gallery-view textarea, .sticker-studio-view .settings-input { font-size: 16px; }
+}
