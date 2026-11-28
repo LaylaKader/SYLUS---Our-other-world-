@@ -2,9 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import StickerStudio from './StickerStudio.jsx';
 import Journal from './Journal.jsx';
 import VoiceCall from './VoiceCall.jsx';
-import { ConversationClock, OwnerTimezone, formatMessageDate, formatMessageTime } from './ConversationClock.jsx';
+import ComposerInput, { createComposerDraft } from './ComposerInput.jsx';
+import { ConversationClock, OwnerTimezone } from './ConversationClock.jsx';
 import RingtoneStudio, { getStoredRingtone } from './RingtoneStudio.jsx';
-import {ArrowLeft, Bell, BookHeart, Camera, ChevronDown, CircleHelp, Crown, Heart, Image, LockKeyhole, Menu, MessageCircle, MoreHorizontal, Send, Settings, ShieldCheck, Sparkles, Star, X, RefreshCw, Phone, History, Volume2, Trash2, Headphones, Music2, NotebookPen} from 'lucide-react';
+import {ArrowLeft, Bell, BookHeart, Camera, ChevronDown, CircleHelp, Crown, Heart, Image, LockKeyhole, Menu, MessageCircle, MoreHorizontal, Settings, ShieldCheck, Sparkles, Star, X, RefreshCw, Phone, History, Volume2, Trash2, Headphones, Music2, NotebookPen} from 'lucide-react';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? window.location.origin : '');
 const fallbackStickerOptions = [
@@ -123,7 +124,7 @@ function audioBufferToWavBlob(buffer) {
 function App() {
   const [active, setActive] = useState('chat');
   const [mobileMenu, setMobileMenu] = useState(false);
-  const [draft, setDraft] = useState('');
+  const [draft] = useState(createComposerDraft);
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
   const [stickerOptions, setStickerOptions] = useState(fallbackStickerOptions);
   const [privateStickers, setPrivateStickers] = useState([]);
@@ -387,7 +388,7 @@ function App() {
   }
 
   function addStickerToDraft(sticker) {
-    setDraft(current => `${current ? current + ' ' : ''}〔sticker:${sticker.id}〕 `);
+    draft.set(current => `${current ? current + ' ' : ''}〔sticker:${sticker.id}〕 `);
     setStickerPickerOpen(false);
   }
 
@@ -731,11 +732,12 @@ function App() {
   }
 
   function handleDraftChange(value) {
-    setDraft(value);
     if (typingTimer.current) window.clearTimeout(typingTimer.current);
     const activelyTyping = Boolean(value.trim());
-    ownerTypingRef.current = activelyTyping;
-    setOwnerTyping(activelyTyping);
+    if (ownerTypingRef.current !== activelyTyping) {
+      ownerTypingRef.current = activelyTyping;
+      if (messageQueue.current.length) setOwnerTyping(activelyTyping);
+    }
     if (activelyTyping) {
       typingTimer.current = window.setTimeout(() => {
         ownerTypingRef.current = false;
@@ -814,7 +816,7 @@ function App() {
       setComposerNotice(message);
       const pendingIds = new Set(batch.map(item => item.id));
       setMessages(current => current.filter(item => !pendingIds.has(item.id)));
-      setDraft(current => current ? current : batch.map(item => item.text).join('\n'));
+      draft.set(current => current ? current : batch.map(item => item.text).join('\n'));
     } finally {
       messageSendingRef.current = false;
       setSending(false);
@@ -827,9 +829,9 @@ function App() {
 
   async function sendMessage(event) {
     event.preventDefault();
-    const text = draft.trim();
+    const text = draft.get().trim();
     if (!text || !connected || !chatReady) return;
-    setDraft('');
+    draft.set('');
     if (typingTimer.current) window.clearTimeout(typingTimer.current);
     ownerTypingRef.current = false;
     setOwnerTyping(false);
@@ -1560,7 +1562,7 @@ function App() {
       setMessages([]);
       setMemories([]);
       setBond(null);
-      setDraft('');
+      draft.set('');
       setStickerPickerOpen(false);
       setAudioBuffers({});
       setAudioErrors({});
@@ -1665,6 +1667,16 @@ function App() {
     setNotice('Signed out · private data remains on the server');
   }
 
+  const messageTimes = useMemo(() => {
+    const zone = timeContext?.timezone;
+    const date = new Intl.DateTimeFormat(undefined, { timeZone: zone, dateStyle: 'medium' });
+    const time = new Intl.DateTimeFormat(undefined, { timeZone: zone, hour: 'numeric', minute: '2-digit' });
+    return messages.map(message => {
+      const timestamp = new Date(message.created_at);
+      return { day: date.format(timestamp), time: time.format(timestamp) };
+    });
+  }, [messages, timeContext?.timezone]);
+
   const currentTab = tabs.find(t => t.id === active);
   return <div className="app-shell">
     <div className="ambient ambient-one" /><div className="ambient ambient-two" />
@@ -1730,15 +1742,19 @@ function App() {
             <p>{connected ? (chatReady ? 'Send Sylus a message to get started.' : 'Connect a chat model on your private server.') : 'Sign in to open your conversation with Sylus.'}</p>
             {!connected && <button className="primary-button chat-sign-in" onClick={() => setActive('settings')}>Sign in</button>}
           </div> : <div className="message-list" ref={messageListRef} aria-live="polite" aria-relevant="additions text">{messages.map((m, index) => {
-            const day = formatMessageDate(m.created_at, timeContext?.timezone);
-            const previousDay = index > 0 ? formatMessageDate(messages[index - 1].created_at, timeContext?.timezone) : null;
+            const { day, time } = messageTimes[index];
+            const previousDay = messageTimes[index - 1]?.day;
             return <React.Fragment key={m.id}>
               {day !== previousDay && <div className="chat-day">{day}</div>}
-              <div className={`message-row ${m.role === 'user' ? 'mine' : 'theirs'}`}>{selectionMode && <input aria-label="Select message" type="checkbox" checked={selectedMessageIds.includes(m.id)} onChange={() => toggleMessageSelection(m.id)} style={{alignSelf:'center',accentColor:'#c7a078',width:18,height:18}}/>}<div className="message-avatar">{m.role === 'user' ? (umiAvatar ? <img src={umiAvatar} alt="Your avatar"/> : 'U') : (sylusAvatar ? <img src={sylusAvatar} alt="Sylus avatar"/> : <Crown size={15}/>)}</div><div className="message-content"><div className="message-author">{m.role === 'user' ? 'YOU' : 'SYLUS'} <span>{formatMessageTime(m.created_at, timeContext?.timezone)}</span></div>{editingMessageId === m.id ? <div className="message-edit-box"><textarea value={editingMessageText} onChange={e => setEditingMessageText(e.target.value)} rows={3} maxLength={12000}/><div className="message-edit-actions"><button className="text-action" onClick={() => setEditingMessageId(null)}>Cancel</button><button className="text-action" disabled={messageActionBusy || !editingMessageText.trim()} onClick={() => saveMessageEdit(m.id)}>{messageActionBusy ? 'Saving…' : 'Save & rewind'}</button></div></div> : <div className="message-bubble">{renderMessageText(m.text)}{m.media_url && <img className="chat-image" src={m.media_url} alt="Image shared in our private conversation" loading="lazy"/>}{renderWebAttachments(m.attachments)}</div>}{m.role === 'assistant' && <button className="text-action read-aloud-button" disabled={!timeContext?.voice_ready || speakingMessageId === m.id} onClick={() => readAloud(m)}>{speakingMessageId === m.id ? 'Preparing voice…' : !timeContext?.voice_ready ? 'Voice setup needed' : audioErrors[m.id] ? 'Retry voice' : audioBuffers[m.id] ? (playingAudioId === m.id ? 'Pause voice' : 'Play voice again') : 'Read aloud'}</button>}{audioErrors[m.id] && <p className="field-help" role="alert">{audioErrors[m.id]}</p>}{audioBuffers[m.id] && <div className="message-audio-controls"><button className="text-action" onClick={() => readAloud(m)}>{playingAudioId === m.id ? 'Pause voice' : 'Play voice'}</button><span className="field-help">{Math.round(audioBuffers[m.id].duration)} sec</span></div>}<div className="message-actions">{m.role === 'assistant' && <></>}{m.role === 'user' && editingMessageId !== m.id && <><button className="text-action" disabled={messageActionBusy} onClick={() => beginEditMessage(m)}>Edit</button><button className="text-action danger-action" disabled={messageActionBusy} onClick={() => deleteMessage(m.id)}>Delete</button></>}<button className="text-action" disabled={messageActionBusy} onClick={() => rewindToMessage(m.id)}>Rewind here</button></div></div></div></React.Fragment>; })}
+              <div className={`message-row ${m.role === 'user' ? 'mine' : 'theirs'}`}>{selectionMode && <input aria-label="Select message" type="checkbox" checked={selectedMessageIds.includes(m.id)} onChange={() => toggleMessageSelection(m.id)} style={{alignSelf:'center',accentColor:'#c7a078',width:18,height:18}}/>}<div className="message-avatar">{m.role === 'user' ? (umiAvatar ? <img src={umiAvatar} alt="Your avatar"/> : 'U') : (sylusAvatar ? <img src={sylusAvatar} alt="Sylus avatar"/> : <Crown size={15}/>)}</div><div className="message-content"><div className="message-author">{m.role === 'user' ? 'YOU' : 'SYLUS'} <span>{time}</span></div>{editingMessageId === m.id ? <div className="message-edit-box"><textarea value={editingMessageText} onChange={e => setEditingMessageText(e.target.value)} rows={3} maxLength={12000}/><div className="message-edit-actions"><button className="text-action" onClick={() => setEditingMessageId(null)}>Cancel</button><button className="text-action" disabled={messageActionBusy || !editingMessageText.trim()} onClick={() => saveMessageEdit(m.id)}>{messageActionBusy ? 'Saving…' : 'Save & rewind'}</button></div></div> : <div className="message-bubble">{renderMessageText(m.text)}{m.media_url && <img className="chat-image" src={m.media_url} alt="Image shared in our private conversation" loading="lazy"/>}{renderWebAttachments(m.attachments)}</div>}{m.role === 'assistant' && <button className="text-action read-aloud-button" disabled={!timeContext?.voice_ready || speakingMessageId === m.id} onClick={() => readAloud(m)}>{speakingMessageId === m.id ? 'Preparing voice…' : !timeContext?.voice_ready ? 'Voice setup needed' : audioErrors[m.id] ? 'Retry voice' : audioBuffers[m.id] ? (playingAudioId === m.id ? 'Pause voice' : 'Play voice again') : 'Read aloud'}</button>}{audioErrors[m.id] && <p className="field-help" role="alert">{audioErrors[m.id]}</p>}{audioBuffers[m.id] && <div className="message-audio-controls"><button className="text-action" onClick={() => readAloud(m)}>{playingAudioId === m.id ? 'Pause voice' : 'Play voice'}</button><span className="field-help">{Math.round(audioBuffers[m.id].duration)} sec</span></div>}<div className="message-actions">{m.role === 'assistant' && <></>}{m.role === 'user' && editingMessageId !== m.id && <><button className="text-action" disabled={messageActionBusy} onClick={() => beginEditMessage(m)}>Edit</button><button className="text-action danger-action" disabled={messageActionBusy} onClick={() => deleteMessage(m.id)}>Delete</button></>}<button className="text-action" disabled={messageActionBusy} onClick={() => rewindToMessage(m.id)}>Rewind here</button></div></div></div></React.Fragment>; })}
           {composerNotice && <div className="composer-feedback" role="alert">{composerNotice}</div>}{replyStatus === 'waiting' && <div className="chat-presence waiting" role="status"><span className="presence-dot"/><span>{ownerTyping ? "Take your time — I’m listening…" : "Waiting for you to finish…"}</span></div>}{sending && <div className="typing-row" role="status" aria-label="Sylus is thinking"><div className="message-avatar"><Crown size={15}/></div><div className="typing-bubble"><span/><span/><span/></div><span className="presence-caption">Sylus is thinking</span></div>}{replyStatus === 'silent' && <div className="chat-presence quiet" role="status"><span className="presence-dot"/><span>Sylus is quiet for now.</span></div>}{replyStatus === 'error' && <div className="chat-presence failed" role="alert"><span className="presence-dot"/><span>Message delivery failed. {replyError || 'Please try again.'}</span></div>}
         </div>}
         </div>
-        <div className="composer-wrap"><form className="composer" onSubmit={sendMessage}><input ref={imageInputRef} className="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp" onChange={e => uploadImage(e.target.files?.[0])}/><button type="button" className="composer-tool" title="Send an image" aria-label="Send an image" disabled={!connected || uploadingImage} onClick={() => imageInputRef.current?.click()}><Camera size={18}/></button><button type="button" className="composer-tool sticker-toggle" title="Choose a sticker" aria-label="Choose a sticker" disabled={!connected || !chatReady} onClick={() => setStickerPickerOpen(open => !open)}><Sparkles size={18}/></button><textarea value={draft} onChange={e => handleDraftChange(e.target.value)} placeholder={connected ? (chatReady ? 'Say something…' : 'Chat model not configured yet…') : 'Connect your private instance to begin…'} rows={1} disabled={!connected || !chatReady} onKeyDown={e => {if(e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing){e.preventDefault();sendMessage(e);}}}/><div className="composer-actions"><span className="composer-hint">{sending ? 'Sending…' : replyStatus === 'waiting' ? 'Reading…' : uploadingImage ? 'Uploading…' : '↵ to send'}</span><button className="send-button" type="submit" disabled={!connected || !chatReady || !draft.trim()} aria-label="Send message"><Send size={16}/></button></div></form>{stickerPickerOpen && <div className="sticker-picker" role="group" aria-label="Sylus sticker collection"><div className="sticker-picker-heading"><span>OUR LITTLE COLLECTION</span><button type="button" className="text-action" onClick={() => setStickerPickerOpen(false)}>Close</button></div><div className="sticker-picker-tabs"><button type="button" className={stickerPickerTab === 'favorites' ? 'active' : ''} onClick={() => setStickerPickerTab('favorites')}>★ Favorites</button><button type="button" className={stickerPickerTab === 'all' ? 'active' : ''} onClick={() => setStickerPickerTab('all')}>All stickers</button></div><div className="sticker-picker-grid">{allStickerOptions.filter(sticker => stickerPickerTab === 'all' || (sticker.custom ? sticker.is_favorite : favoriteStickerIds.includes(sticker.id))).map(sticker => <div className="sticker-option-wrap" key={sticker.id}><button type="button" className="sticker-option" onClick={() => addStickerToDraft(sticker)}><img className="sticker-art" src={sticker.src} alt="" loading="lazy"/><span>{sticker.label}</span></button><button type="button" className={((sticker.custom && sticker.is_favorite) || (!sticker.custom && favoriteStickerIds.includes(sticker.id))) ? 'sticker-star is-favorite' : 'sticker-star'} onClick={() => toggleStickerFavorite(sticker)} aria-label="Toggle favorite"><Star size={14} fill={((sticker.custom && sticker.is_favorite) || (!sticker.custom && favoriteStickerIds.includes(sticker.id))) ? 'currentColor' : 'none'}/></button>{stickerPickerTab === 'all' && sticker.custom && <button type="button" className="sticker-delete" onClick={() => deletePrivateSticker(sticker)} aria-label={`Delete ${sticker.label}`} title="Delete sticker"><Trash2 size={13}/></button>}</div>)}</div>{stickerPickerTab === 'favorites' && !allStickerOptions.some(sticker => sticker.custom ? sticker.is_favorite : favoriteStickerIds.includes(sticker.id)) && <p className="field-help">No favorites yet. Open All Stickers and tap the star on the ones you want here.</p>}</div>}</div>
+        <div className="composer-wrap"><form className="composer" onSubmit={sendMessage}><input ref={imageInputRef} className="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp" onChange={e => uploadImage(e.target.files?.[0])}/><button type="button" className="composer-tool" title="Send an image" aria-label="Send an image" disabled={!connected || uploadingImage} onClick={() => imageInputRef.current?.click()}><Camera size={18}/></button><button type="button" className="composer-tool sticker-toggle" title="Choose a sticker" aria-label="Choose a sticker" disabled={!connected || !chatReady} onClick={() => setStickerPickerOpen(open => !open)}><Sparkles size={18}/></button><ComposerInput draft={draft} disabled={!connected || !chatReady}
+          onTyping={handleDraftChange}
+          placeholder={connected ? (chatReady ? 'Say something…' : 'Chat model not configured yet…') : 'Connect your private instance to begin…'}
+          hint={sending ? 'Sending…' : replyStatus === 'waiting' ? 'Reading…' : uploadingImage ? 'Uploading…' : '↵ to send'}/>
+        </form>{stickerPickerOpen && <div className="sticker-picker" role="group" aria-label="Sylus sticker collection"><div className="sticker-picker-heading"><span>OUR LITTLE COLLECTION</span><button type="button" className="text-action" onClick={() => setStickerPickerOpen(false)}>Close</button></div><div className="sticker-picker-tabs"><button type="button" className={stickerPickerTab === 'favorites' ? 'active' : ''} onClick={() => setStickerPickerTab('favorites')}>★ Favorites</button><button type="button" className={stickerPickerTab === 'all' ? 'active' : ''} onClick={() => setStickerPickerTab('all')}>All stickers</button></div><div className="sticker-picker-grid">{allStickerOptions.filter(sticker => stickerPickerTab === 'all' || (sticker.custom ? sticker.is_favorite : favoriteStickerIds.includes(sticker.id))).map(sticker => <div className="sticker-option-wrap" key={sticker.id}><button type="button" className="sticker-option" onClick={() => addStickerToDraft(sticker)}><img className="sticker-art" src={sticker.src} alt="" loading="lazy"/><span>{sticker.label}</span></button><button type="button" className={((sticker.custom && sticker.is_favorite) || (!sticker.custom && favoriteStickerIds.includes(sticker.id))) ? 'sticker-star is-favorite' : 'sticker-star'} onClick={() => toggleStickerFavorite(sticker)} aria-label="Toggle favorite"><Star size={14} fill={((sticker.custom && sticker.is_favorite) || (!sticker.custom && favoriteStickerIds.includes(sticker.id))) ? 'currentColor' : 'none'}/></button>{stickerPickerTab === 'all' && sticker.custom && <button type="button" className="sticker-delete" onClick={() => deletePrivateSticker(sticker)} aria-label={`Delete ${sticker.label}`} title="Delete sticker"><Trash2 size={13}/></button>}</div>)}</div>{stickerPickerTab === 'favorites' && !allStickerOptions.some(sticker => sticker.custom ? sticker.is_favorite : favoriteStickerIds.includes(sticker.id)) && <p className="field-help">No favorites yet. Open All Stickers and tap the star on the ones you want here.</p>}</div>}</div>
       </section>}
 
 
