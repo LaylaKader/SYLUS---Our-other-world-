@@ -5,7 +5,8 @@ import re
 import hashlib
 from collections import defaultdict
 from math import log1p
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from .conversation_time import owner_zone
 from .db import connection
 
 
@@ -72,11 +73,11 @@ def _emotion_shaped_gains(
 
 def _signals(text: str) -> list[tuple[str, str, str, dict[str, int], int]]:
     """Return grounded, user-authored signals; distinct meaningful signals can coexist in one turn."""
-    value = re.sub(r"\s+", " ", text.casefold()).strip()
+    value = re.sub(r"\s+", " ", text.casefold().replace("’", "'")).strip()
     found = []
     rules = [
         ("personal_curiosity", "Curiosity about each other", "Umi showed genuine interest in Sylus's abilities, history, or life beyond their conversations.", r"\b(?:tell me|teach me|i want to know|i'd like to know|i wanna know|can i ask|do you mind if i ask|i'm curious about|im curious about)\b.{0,90}\b(?:your evol|your abilities|your power|your past|your childhood|your life|your work|your world|n109|mephisto|your interests)\b|\b(?:your evol|your abilities|your power|your past|your childhood|your life|your work|your world)\b.{0,90}\b(?:tell me|explain|know more|ask you)\b", {"familiarity": 3, "shared_experiences": 2, "affection": 1}, 5),
-        ("affection", "Affection shared", "An affectionate moment was openly shared.", r"\bi love you\b|\bi adore you\b|\bi miss you\b|\bi wish we (?:could|were) together\b|\bi (?:really )?like spending time with you\b|\bi miss talking to you\b|\bi was thinking about you\b|\bi look forward to (?:talking|our conversations)\b|\bi like having you around\b|\bi wish you were here\b|\byou make me smile\b", {"affection": 7, "commitment": 2, "comfort": 1}, 9),
+        ("affection", "Affection shared", "An affectionate moment was openly shared.", r"\bi love you\b|\bi adore you\b|\bi miss you\b|\bi wish we (?:could|were) together\b|\bi (?:really )?like spending time with you\b|\bi miss talking to you\b|\bi was thinking about you\b|\bi look forward to (?:talking|our conversations)\b|\bi like having you around\b|\bi wish you were here\b|\byou make me smile\b|\bi(?:\x27m| am) glad (?:we talked|you called|you\x27re here)\b", {"affection": 7, "commitment": 2, "comfort": 1}, 9),
         ("trust", "Trust offered", "A moment of explicit trust or personal confidence was shared.", r"\bi trust you\b|\bi feel safe with you\b|\bi can tell you anything\b|\bi want to tell you something personal\b|\bi can be honest with you\b|\bi don't feel judged by you\b|\bi know i can rely on you\b|\bi came to you because\b|\bi feel okay telling you\b|\bi don't have to hide (?:this|anything|myself)\b", {"trust": 8, "emotional_safety": 6, "vulnerability": 3, "comfort": 2}, 10),
         ("comfort", "Ease and comfort", "Umi expressed that she can relax, be herself, or speak freely with Sylus.", r"\bi feel (?:comfortable|at ease|at home|relaxed|understood) (?:with you|around you|talking to you)\b|\bi feel understood\b|\bi can be myself (?:with you|around you)\b|\bi don't have to pretend\b|\bi can talk to you (?:about anything|freely)\b|\bit's easy to talk to you\b|\bi can relax around you\b|\byou make me feel at ease\b|\bi don't feel judged\b|\bi feel calmer after talking to you\b|\bi feel like i can just be me\b", {"emotional_safety": 7, "trust": 3, "comfort": 8}, 8),
         ("vulnerability", "A guarded truth", "Umi shared a difficult feeling or personal vulnerability.", r"\bi feel (?:scared|afraid|lonely|overwhelmed|hopeless|insecure|ashamed|embarrassed|vulnerable|anxious|worried)\b|\bi(?:'m| am) (?:struggling|not okay|having a hard time|not used to opening up)\b|\bi have never told anyone\b|\bi(?:'ve| have) never (?:said|shared|admitted) this (?:before|to anyone)\b|\bi don't usually talk about this\b|\bthis is hard to admit\b|\bi'm afraid to tell you\b|\bi've been keeping this to myself\b|\bi usually keep this to myself\b|\bi haven't told anyone (?:else|about this)\b|\bi'm embarrassed to admit\b|\bi don't know how to say this\b|\bi need you to listen\b|\bi'm not used to sharing this\b|\bi'm scared you'll think\b", {"vulnerability": 8, "emotional_safety": 4, "trust": 3, "comfort": 1}, 9),
@@ -103,7 +104,7 @@ def _sylus_signals(text: str) -> list[tuple[str, str, str, dict[str, int], int]]
     Concern, invitations to stay, attentive listening, personal disclosure, playful
     familiarity and curiosity all count, with smaller weights where appropriate.
     """
-    value = re.sub(r"\s+", " ", str(text or "").casefold()).strip()
+    value = re.sub(r"\s+", " ", str(text or "").casefold().replace("’", "'")).strip()
     rules = [
         ("sylus_affection", "Sylus showed affection", "Sylus expressed fondness, longing, or that Umi's presence matters to him.",
          r"\b(?:i missed you|i've missed you|i was thinking about you|i thought about you|glad you're here|i'm glad you're back|i like having you around|i like having you here|quiet without you|too quiet around here without you|miss my kitten|my kitten had run off|annoying texts)\b|\b(?:kitten|darling)\b",
@@ -127,7 +128,7 @@ def _sylus_signals(text: str) -> list[tuple[str, str, str, dict[str, int], int]]
          r"\b(?:come here|stay a little|stay with me|put the phone down|i'm listening|im listening|you can tell me|talk to me|i'm here|im here|we can talk|when you wake up|don't look so worried)\b",
          {"comfort": 2, "emotional_safety": 1, "sylus_comfort": 2, "sylus_affection": 1}, 2),
         ("sylus_curiosity", "Sylus showed personal interest", "Sylus asked about Umi's perspective, experiences, or preferences beyond the immediate task.",
-         r"\b(?:i want to know what you think|tell me what happened|i'm interested in what you think|i want to hear about your|what was that like for you|what catches your eye|what about you|how was your day|how are you feeling)\b",
+         r"\b(?:i want to know what you think|tell me what happened|i'm interested in what you think|i want to hear about your|what was that like for you|what catches your eye|what about you|how was your day|how are you feeling|how did (?:the|your) (?:interview|exam|meeting|appointment) go|how are you holding up)\b",
          {"familiarity": 2, "shared_experiences": 1, "comfort": 1, "sylus_comfort": 1}, 1),
         ("sylus_playfulness", "Sylus shared playful familiarity", "Sylus teased Umi or responded with relaxed, familiar humour.",
          r"\b(?:smug as ever|you're asking for trouble|you really have no respect|don't lump me in|you'd probably|a bold claim|amusing, isn't it|ha\.\.\. ha ha ha|make me regret|testing my patience)\b",
@@ -186,9 +187,48 @@ def _record_sylus_dimensions(conn, event_key: str, title: str, description: str,
     )
 
 
+def recent_bond_activity(rows, assistant_rows, call_rows, now, zone):
+    """Summarize recent activity from each side on the owner's calendar."""
+    today = now.astimezone(zone).date()
+    days = {
+        today - timedelta(days=offset): {
+            "date": (today - timedelta(days=offset)).isoformat(),
+            "you": 0, "sylus": 0, "calls": 0,
+        }
+        for offset in reversed(range(14))
+    }
+    for side, messages in (("you", rows), ("sylus", assistant_rows)):
+        for _, _, timestamp in messages:
+            day = days.get(timestamp.astimezone(zone).date())
+            if day is not None:
+                day[side] += 1
+    for transcript, started_at in call_rows:
+        # Current sessions start with an automatic opener. Count the exchange after it.
+        turns = transcript or []
+        if turns and turns[0].get("role") == "assistant":
+            turns = turns[1:]
+        roles = {item.get("role") for item in turns if item.get("text")}
+        if not {"user", "assistant"} <= roles:
+            continue
+        day = days.get(started_at.astimezone(zone).date())
+        if day is None:
+            continue
+        day["calls"] += 1
+        for item in turns:
+            if not item.get("text"):
+                continue
+            if item.get("role") == "user":
+                day["you"] += 1
+            elif item.get("role") == "assistant":
+                day["sylus"] += 1
+    return list(days.values())
+
+
 def refresh_bond() -> dict:
     """Backfill unseen user events once, then return the durable relationship state."""
     with connection() as conn:
+        # Serialize refreshes before inserting events or updating their aggregate.
+        conn.execute("SELECT id FROM bond_state WHERE id=1 FOR UPDATE")
         rows = conn.execute(
             "SELECT id, body, created_at FROM messages WHERE role='user' AND archived_at IS NULL ORDER BY created_at ASC"
         ).fetchall()
@@ -279,6 +319,10 @@ def refresh_bond() -> dict:
                 )
 
         call_rows = conn.execute("SELECT transcript, started_at FROM call_sessions").fetchall()
+        zone_row = conn.execute("SELECT timezone FROM owner_runtime_context WHERE id=1").fetchone()
+        activity = recent_bond_activity(
+            rows, assistant_rows, call_rows, datetime.now(timezone.utc), owner_zone(zone_row[0] if zone_row else None),
+        )
         call_user_count = 0
         call_assistant_count = 0
         call_days = set()
@@ -389,12 +433,12 @@ def refresh_bond() -> dict:
         sylus_familiarity_floor = min(45, round(5 * log1p(sylus_turn_count)) + min(15, sylus_active_days * 2))
         sylus_shared_experiences_floor = min(45, sylus_call_sessions * 3 + shared_active_days * 2)
         conn.execute(
-            "UPDATE bond_state SET familiarity=GREATEST(%s,LEAST(100,ROUND(familiarity*%s)::int)), consistency=%s, "
+            "UPDATE bond_state SET familiarity=GREATEST(%s,familiarity), consistency=%s, "
             "sylus_familiarity=GREATEST(sylus_familiarity,%s), "
             "sylus_shared_experiences=GREATEST(sylus_shared_experiences,%s), "
             "sylus_consistency=%s, bond_points=GREATEST(bond_points, %s), "
             "total_user_messages=%s, total_shared_turns=%s WHERE id=1",
-            (familiarity_from_time, time_decay, consistency, sylus_familiarity_floor,
+            (familiarity_from_time, consistency, sylus_familiarity_floor,
              sylus_shared_experiences_floor, sylus_consistency, activity_points, user_count, turns),
         )
         state = conn.execute(
@@ -433,7 +477,7 @@ def refresh_bond() -> dict:
         "points_to_next_level":max(0,next_points-points) if level < 12 else 0,
         "stage":stage, "summary":summary, "next_stage":STAGES[level][2] if level < 12 else "The deepest bond",
         "all_stages":[{"level":item[0],"name":item[2],"threshold":item[1]} for item in STAGES],
-        "milestones":milestone_list,
+        "milestones":milestone_list, "recent_activity": activity,
         "total_user_messages":state[13], "total_shared_turns":state[14], "your_contributions":owner_contribution_count, "sylus_contributions":sylus_contribution_count,
         "updated_at":updated.isoformat(),
     }

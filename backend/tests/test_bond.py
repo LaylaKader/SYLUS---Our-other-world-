@@ -85,3 +85,23 @@ class ReciprocalBondTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_recent_bond_activity_tracks_both_sides_in_owner_time():
+    from datetime import datetime, timezone
+    from app.bond import recent_bond_activity
+    from app.conversation_time import owner_zone
+
+    before_midnight = datetime(2026, 11, 27, 17, 55, tzinfo=timezone.utc)
+    after_midnight = datetime(2026, 11, 27, 18, 5, tzinfo=timezone.utc)
+    opening = {"role": "assistant", "text": "Hello"}
+    owner = {"role": "user", "text": "I had my interview."}
+    reply = {"role": "assistant", "text": "How did it go?"}
+    activity = recent_bond_activity(
+        [(1, "Hi", before_midnight)], [(2, "Hey", after_midnight)],
+        [([opening], after_midnight), ([opening, owner, reply], after_midnight)],
+        after_midnight, owner_zone("Asia/Dhaka"),
+    )
+    assert len(activity) == 14
+    assert activity[-2] == {"date": "2026-11-27", "you": 1, "sylus": 0, "calls": 0}
+    assert activity[-1] == {"date": "2026-11-28", "you": 1, "sylus": 2, "calls": 1}
