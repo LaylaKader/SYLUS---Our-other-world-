@@ -13,7 +13,8 @@ def extract_image_directive(text: str) -> tuple[str, str | None]:
     if not match:
         return (text or "").strip(), None
     prompt = re.sub(r"\s+", " ", match.group(1)).strip()[:1800]
-    clean = (text[:match.start()] + text[match.end():]).strip()
+    # Remove every private directive, including duplicates, from user-visible text.
+    clean = _IMAGE_DIRECTIVE.sub("", text).strip()
     clean = re.sub(r"\n{3,}", "\n\n", clean)
     return clean, prompt or None
 
@@ -24,7 +25,8 @@ def extract_link_directive(text: str) -> tuple[str, str | None]:
     if not match:
         return (text or "").strip(), None
     query = re.sub(r"\s+", " ", match.group(1)).strip()[:220]
-    clean = (text[:match.start()] + text[match.end():]).strip()
+    # Remove every private directive, including duplicates, from user-visible text.
+    clean = _LINK_DIRECTIVE.sub("", text).strip()
     clean = re.sub(r"\n{3,}", "\n\n", clean)
     return clean, query or None
 
